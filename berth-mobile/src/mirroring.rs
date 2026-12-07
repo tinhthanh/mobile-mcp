@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::adb::Direction;
+use serde_json::{Value, json};
+
 use crate::util::{Error, Result, run, sleep_ms};
 
 pub const DEVICE_ID: &str = "mirroring";
@@ -51,6 +53,17 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
     fn CFNumberGetValue(number: Ref, the_type: isize, value: *mut c_void) -> bool;
     fn CFRelease(cf: Ref);
+    static kCFBooleanTrue: Ref;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+    fn CFDictionaryCreate(
+        allocator: Ref,
+        keys: *const Ref,
+        values: *const Ref,
+        count: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> Ref;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -72,6 +85,7 @@ unsafe extern "C" {
     fn CGEventPost(tap: u32, event: MutRef);
     fn CGWarpMouseCursorPosition(to: CGPoint) -> i32;
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
     fn CGEventCreateScrollWheelEvent2(
         source: MutRef,
         units: u32,
@@ -99,7 +113,9 @@ unsafe extern "C" {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    static kAXTrustedCheckOptionPrompt: Ref;
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: Ref) -> bool;
 }
 
 const HID_TAP: u32 = 0; // kCGHIDEventTap
@@ -199,8 +215,8 @@ fn window() -> Option<Window> {
     best
 }
 
-/// What stops mirroring from being used right now, or None when it can be.
-pub fn problem() -> Option<String> {
+/// What stops this process from driving iPhone Mirroring, or None.
+fn local_problem() -> Option<String> {
     if let Some(p) = problem_without_window() {
         return Some(p);
     }
@@ -210,25 +226,61 @@ pub fn problem() -> Option<String> {
     None
 }
 
-fn problem_without_window() -> Option<String> {
-    if !crate::settings::get(crate::settings::MIRRORING) {
-        return Some(
-            "iPhone Mirroring mode is off (Shipyard → Settings → Plugins → Mobile)".into(),
-        );
+/// Who macOS asks about: the helper app by name, else whatever app started us.
+fn grantee() -> &'static str {
+    if crate::helper::in_helper() {
+        "\u{201c}Berth Mobile Mirroring\u{201d}"
+    } else {
+        "the app this runs in"
     }
+}
+
+fn problem_without_window() -> Option<String> {
     if !unsafe { AXIsProcessTrusted() } {
-        return Some(
-            "macOS hasn't allowed this app to control the computer: System Settings → Privacy & Security → Accessibility"
-                .into(),
-        );
+        return Some(format!(
+            "macOS hasn't allowed {} to control the computer: System Settings → Privacy & Security → Accessibility",
+            grantee()
+        ));
     }
     if !unsafe { CGPreflightScreenCaptureAccess() } {
-        return Some(
-            "macOS hasn't allowed this app to record the screen: System Settings → Privacy & Security → Screen & System Audio Recording"
-                .into(),
-        );
+        return Some(format!(
+            "macOS hasn't allowed {} to record the screen: System Settings → Privacy & Security → Screen & System Audio Recording",
+            grantee()
+        ));
     }
     None
+}
+
+/// Whether this process has both permissions iPhone Mirroring needs.
+fn permitted() -> bool {
+    unsafe { AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() }
+}
+
+/// Has macOS show its own permission prompts (once per process): they name
+/// this app and add it to the lists in System Settings.
+pub fn ask_permissions() {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| unsafe {
+        if !AXIsProcessTrusted() {
+            let keys = [kAXTrustedCheckOptionPrompt];
+            let values = [kCFBooleanTrue];
+            let opts = CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                &raw const kCFTypeDictionaryKeyCallBacks,
+                &raw const kCFTypeDictionaryValueCallBacks,
+            );
+            AXIsProcessTrustedWithOptions(opts);
+            if !opts.is_null() {
+                CFRelease(opts);
+            }
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            CGRequestScreenCaptureAccess();
+        }
+    });
 }
 
 /// Whether the switch is on (the device is then listed, usable or not).
@@ -247,12 +299,12 @@ fn usable() -> Result<Window> {
             }
             return Ok(w);
         }
-        if i == 1 && pid().is_some() && crate::settings::get(crate::settings::MIRRORING) {
+        if i == 1 && pid().is_some() {
             activate();
         }
         sleep_ms(250);
     }
-    if let Some(p) = problem() {
+    if let Some(p) = local_problem() {
         return Err(Error::actionable(format!("iPhone Mirroring: {p}")));
     }
     window().ok_or_else(|| Error::actionable("iPhone Mirroring: its window is gone"))
@@ -267,7 +319,7 @@ fn activate() {
 }
 
 /// The window as PNG and how many pixels make a point.
-pub fn screenshot() -> Result<(Vec<u8>, f64)> {
+fn local_screenshot() -> Result<(Vec<u8>, f64)> {
     let w = usable()?;
     let file = std::env::temp_dir().join(format!("berth-mobile-mirror-{}.png", std::process::id()));
     // the window can be mid-redraw right after an action: try again
@@ -428,7 +480,7 @@ mod sky {
 }
 
 /// Tap at window point (x, y): `hold_ms` long, `count` times.
-pub fn tap(x: i64, y: i64, hold_ms: u64, count: i64) -> Result<()> {
+fn local_tap(x: i64, y: i64, hold_ms: u64, count: i64) -> Result<()> {
     let w = usable()?;
     let at = global(&w, x, y);
     if std::env::var_os("BERTH_MOBILE_DEBUG_WINDOWS").is_some() {
@@ -585,7 +637,7 @@ fn scroll_swipe(from: CGPoint, to: CGPoint) {
     });
 }
 
-pub fn swipe(d: Direction, from: Option<(i64, i64)>, distance: Option<i64>) -> Result<()> {
+fn local_swipe(d: Direction, from: Option<(i64, i64)>, distance: Option<i64>) -> Result<()> {
     let w = usable()?;
     let (ww, wh) = (w.frame.size.width, w.frame.size.height);
     let (x0, y0) = from.map(|(x, y)| (x as f64, y as f64)).unwrap_or(match d {
@@ -674,7 +726,7 @@ fn set_clipboard(bytes: &[u8]) -> Result<()> {
 /// through the clipboard iPhone Mirroring shares: key by key, the iPhone's
 /// own keyboard layout rewrites the text (Vietnamese Telex turns "Safari"
 /// into "Sàải"). The Mac's clipboard text is put back afterwards.
-pub fn type_text(text: &str) -> Result<()> {
+fn local_type_text(text: &str) -> Result<()> {
     usable()?;
     activate();
     let saved = clipboard();
@@ -689,7 +741,7 @@ pub fn type_text(text: &str) -> Result<()> {
 }
 
 /// HOME (⌘1), ENTER; the rest has no key in iPhone Mirroring.
-pub fn press_button(button: &str) -> Result<()> {
+fn local_press_button(button: &str) -> Result<()> {
     usable()?;
     let (code, flags) = match button.to_ascii_uppercase().as_str() {
         "HOME" => (18, FLAG_COMMAND),
@@ -707,7 +759,7 @@ pub fn press_button(button: &str) -> Result<()> {
 
 /// Searches the iPhone's Spotlight (⌘3) for an app by name and leaves the
 /// results up: the agent taps the app's own result.
-pub fn launch(name: &str) -> Result<()> {
+fn local_launch(name: &str) -> Result<()> {
     usable()?;
     activate();
     with_pointer(|src| post_key(src, 20, FLAG_COMMAND));
@@ -719,9 +771,134 @@ pub fn launch(name: &str) -> Result<()> {
         post_key(src, 51, 0);
     });
     sleep_ms(200);
-    type_text(name)?;
+    local_type_text(name)?;
     sleep_ms(900);
     // Return would open Spotlight's top hit, which can be a message or a web
     // suggestion: leave the results up for the agent to tap the app's own
     Ok(())
+}
+
+/// Whether this process goes through the helper app: it lacks the
+/// permissions and the plugin ships the helper (agents run under berthd,
+/// which macOS doesn't let control the computer; VS Code, say, may).
+fn remote() -> bool {
+    !crate::helper::in_helper() && !permitted() && crate::helper::available()
+}
+
+/// What stops mirroring from being used right now, or None when it can be.
+pub fn problem() -> Option<String> {
+    if !enabled() {
+        return Some(
+            "iPhone Mirroring mode is off (Shipyard → Settings → Plugins → Mobile)".into(),
+        );
+    }
+    if remote() {
+        return match crate::helper::call(&json!({"op": "problem"})) {
+            Ok(v) => v["problem"].as_str().map(String::from),
+            Err(e) => Some(e.message),
+        };
+    }
+    local_problem()
+}
+
+/// The window as PNG and how many pixels make a point.
+pub fn screenshot() -> Result<(Vec<u8>, f64)> {
+    if !remote() {
+        return local_screenshot();
+    }
+    let v = crate::helper::call(&json!({"op": "screenshot"}))?;
+    let path = v["png"].as_str().unwrap_or_default();
+    let png = std::fs::read(path)?;
+    let _ = std::fs::remove_file(path);
+    Ok((png, v["scale"].as_f64().unwrap_or(1.0)))
+}
+
+/// Tap at window point (x, y): `hold_ms` long, `count` times.
+pub fn tap(x: i64, y: i64, hold_ms: u64, count: i64) -> Result<()> {
+    if !remote() {
+        return local_tap(x, y, hold_ms, count);
+    }
+    crate::helper::call(&json!({"op": "tap", "x": x, "y": y, "hold": hold_ms, "count": count}))
+        .map(drop)
+}
+
+pub fn swipe(d: Direction, from: Option<(i64, i64)>, distance: Option<i64>) -> Result<()> {
+    if !remote() {
+        return local_swipe(d, from, distance);
+    }
+    let dir = match d {
+        Direction::Up => "up",
+        Direction::Down => "down",
+        Direction::Left => "left",
+        Direction::Right => "right",
+    };
+    crate::helper::call(&json!({"op": "swipe", "direction": dir, "from": from.map(|(x, y)| [x, y]), "distance": distance}))
+        .map(drop)
+}
+
+/// Types at the iPhone's cursor (see `local_type_text`).
+pub fn type_text(text: &str) -> Result<()> {
+    if !remote() {
+        return local_type_text(text);
+    }
+    crate::helper::call(&json!({"op": "type", "text": text})).map(drop)
+}
+
+/// HOME (⌘1), ENTER.
+pub fn press_button(button: &str) -> Result<()> {
+    if !remote() {
+        return local_press_button(button);
+    }
+    crate::helper::call(&json!({"op": "key", "button": button})).map(drop)
+}
+
+/// Searches Spotlight for an app by name (see `local_launch`).
+pub fn launch(name: &str) -> Result<()> {
+    if !remote() {
+        return local_launch(name);
+    }
+    crate::helper::call(&json!({"op": "launch", "name": name})).map(drop)
+}
+
+/// The helper app's side of one request: runs it in this process, which
+/// macOS knows as "Berth Mobile Mirroring".
+pub fn handle(req: &Value) -> Result<Value> {
+    let int = |k: &str| req[k].as_i64();
+    match req["op"].as_str().unwrap_or_default() {
+        "problem" => Ok(json!({"problem": local_problem()})),
+        "screenshot" => {
+            let (png, scale) = local_screenshot()?;
+            let path = crate::helper::shot_path();
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&path)?;
+                f.write_all(&png)?;
+            }
+            Ok(json!({"png": path, "scale": scale}))
+        }
+        "tap" => local_tap(
+            int("x").unwrap_or(0),
+            int("y").unwrap_or(0),
+            int("hold").unwrap_or(60).max(0) as u64,
+            int("count").unwrap_or(1),
+        )
+        .map(|_| json!({})),
+        "swipe" => {
+            let d = Direction::parse(req["direction"].as_str().unwrap_or("up"))?;
+            let from = req["from"]
+                .as_array()
+                .and_then(|a| Some((a.first()?.as_i64()?, a.get(1)?.as_i64()?)));
+            local_swipe(d, from, int("distance")).map(|_| json!({}))
+        }
+        "type" => local_type_text(req["text"].as_str().unwrap_or_default()).map(|_| json!({})),
+        "key" => local_press_button(req["button"].as_str().unwrap_or_default()).map(|_| json!({})),
+        "launch" => local_launch(req["name"].as_str().unwrap_or_default()).map(|_| json!({})),
+        other => Err(Error::other(format!("unknown op {other:?}"))),
+    }
 }

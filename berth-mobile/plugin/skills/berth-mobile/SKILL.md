@@ -67,6 +67,10 @@ can't reach. It works the Mac's own iPhone Mirroring window:
   Mirroring stopped passing input on. Ask the person to quit it (⌘Q) and
   open it again; don't retry in a loop.
 - While you act the person shouldn't use the Mac's mouse or keyboard.
+- "not usable: macOS hasn't allowed “Berth Mobile Mirroring” …": ask the
+  person to turn it on in System Settings → Privacy & Security (both
+  Accessibility and Screen & System Audio Recording), then call `devices`
+  again. Don't work around it (no scripts, no other plugins).
 
 ## Network
 

@@ -276,6 +276,19 @@ pub fn signed_wda(p: &Profile) -> Result<PathBuf> {
     Ok(app)
 }
 
+/// Signs a Mac app (the iPhone Mirroring helper) with the Apple Development
+/// identity: macOS then keys its permission grants on the team, not on the
+/// binary's hash, so they survive updates.
+pub fn sign_mac_app(app: &Path) -> Result<()> {
+    let id = identity()?;
+    let mut c = Command::new("/usr/bin/codesign");
+    c.args(["--force", "--sign", &id, "--keychain"])
+        .arg(keychain())
+        .args(["--identifier", crate::helper::BUNDLE_ID])
+        .arg(app);
+    run(c, Duration::from_secs(60), false).map(|_| ())
+}
+
 /// For `status`: None when signing is ready, else what is missing.
 pub fn problem() -> Option<String> {
     match read_profile() {

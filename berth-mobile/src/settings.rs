@@ -44,7 +44,7 @@ pub const SETTINGS: [Setting; 4] = [
     Setting {
         key: MIRRORING,
         label: "Dự phòng iPhone qua iPhone Mirroring",
-        description: "Agent điều khiển iPhone qua cửa sổ iPhone Mirroring trên Mac (đọc bằng OCR), cho iPhone không có trong provisioning profile hoặc không cắm cáp. Cần quyền Accessibility và Screen Recording.",
+        description: "Agent điều khiển iPhone qua cửa sổ iPhone Mirroring trên Mac (đọc bằng OCR), cho iPhone không có trong provisioning profile hoặc không cắm cáp. Lần đầu dùng, macOS hỏi quyền Accessibility và Screen Recording cho app “Berth Mobile Mirroring” đi kèm plugin: cấp một lần, giữ qua các bản cập nhật.",
         default: false,
         warning: Some(
             "Khi agent thao tác, nó điều khiển chuột và bàn phím thật của Mac (trả con trỏ về chỗ cũ sau mỗi thao tác): đừng dùng Mac cùng lúc. Agent thấy mọi thứ trên màn hình iPhone.",
