@@ -188,6 +188,12 @@ fn status() -> Value {
             Ok(_) => "Có iPhone cắm vào nhưng chưa kết nối được: mở khoá, bấm Tin cậy trên iPhone, hoặc cắm lại cáp".to_string(),
         });
     }
+    if mirroring::enabled()
+        && mirroring::needs_helper()
+        && let Some(p) = helper::permissions_problem()
+    {
+        problems.push(p.into());
+    }
     json!({
         "ready": problems.is_empty(),
         "iphonesOnUsb": on_usb,
@@ -272,6 +278,16 @@ fn setup() -> i32 {
                         }
                     }
                 }
+            }
+        }
+    }
+    // iPhone Mirroring: walk the person through the helper's permissions
+    if mirroring::enabled() && mirroring::needs_helper() {
+        match helper::open_permissions_window() {
+            Ok(()) => util::log("setup: iPhone Mirroring: permission window shown"),
+            Err(e) => {
+                util::log(&format!("setup: iPhone Mirroring: {e}"));
+                failed = true;
             }
         }
     }

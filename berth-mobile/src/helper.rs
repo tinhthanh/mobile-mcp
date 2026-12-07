@@ -34,6 +34,8 @@ const IDLE_SECS: u64 = 15 * 60;
 const BUNDLED_SHA256: Option<&str> = option_env!("BERTH_MOBILE_MIRROR_SHA256");
 
 static IN_HELPER: AtomicBool = AtomicBool::new(false);
+/// The helper's socket, removed when it quits.
+static SOCK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Whether this process is the helper app.
 pub fn in_helper() -> bool {
@@ -149,6 +151,7 @@ fn peer_uid(s: &UnixStream) -> Option<u32> {
 /// `mirror-serve <socket>`: the helper app's main loop.
 pub fn serve(sock: &Path) -> ! {
     IN_HELPER.store(true, Ordering::Relaxed);
+    let _ = SOCK.set(sock.to_path_buf());
     let log_file = crate::paths::state_dir().join("mirroring-helper.log");
     // SAFETY: set before any thread starts
     unsafe { std::env::set_var("LOG_FILE", &log_file) };
@@ -178,17 +181,9 @@ pub fn serve(sock: &Path) -> ! {
         "iPhone Mirroring helper {} serving",
         env!("CARGO_PKG_VERSION")
     ));
-    // ask for the permissions up front (macOS names this app in its
-    // prompts), at most hourly: every agent call would otherwise prompt again
-    let asked = crate::paths::state_dir().join("mirroring-helper.asked");
-    let recent = std::fs::metadata(&asked)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age < Duration::from_secs(3600));
-    if !recent {
-        let _ = std::fs::write(&asked, b"");
-        crate::mirroring::ask_permissions();
+    // missing permissions: show the window that walks the person through them
+    if crate::mirroring::permission_problem().is_some() {
+        permissions_window(false);
     }
 
     static LAST: AtomicU64 = AtomicU64::new(0);
@@ -220,6 +215,10 @@ pub fn serve(sock: &Path) -> ! {
         }
         let mut quit = false;
         let answer = match serde_json::from_str::<Value>(line.trim()) {
+            Ok(req) if req["op"] == "permissions" => {
+                permissions_window(true);
+                json!({"problem": crate::mirroring::permission_problem()})
+            }
             Ok(req) => match crate::mirroring::handle(&req) {
                 Ok(v) => {
                     // macOS applies a new grant (Screen Recording) only to a
@@ -244,6 +243,93 @@ pub fn serve(sock: &Path) -> ! {
     std::process::exit(0)
 }
 
+fn permissions_file() -> PathBuf {
+    crate::paths::state_dir().join("mirroring-helper.permissions")
+}
+
+/// The helper writes what macOS lets it do ("ax sc", 0/1 each).
+pub fn record_permissions(ax: bool, sc: bool) {
+    let _ = std::fs::write(permissions_file(), format!("{} {}", ax as u8, sc as u8));
+}
+
+/// For `status`: what to tell the person when the helper last found a
+/// permission missing. Starts nothing; None before the helper's first run
+/// (it shows its window itself then, and grants from 0.4.6 carry over).
+pub fn permissions_problem() -> Option<&'static str> {
+    let s = std::fs::read_to_string(permissions_file()).ok()?;
+    (s.trim() != "1 1").then_some(
+        "Chế độ iPhone Mirroring cần quyền Accessibility và Screen Recording cho app \u{201c}Berth Mobile Mirroring\u{201d}: bấm Set up… rồi làm theo cửa sổ hiện ra",
+    )
+}
+
+/// For `setup`: has the helper show its permission window.
+pub fn open_permissions_window() -> Result<()> {
+    call(&json!({"op": "permissions"})).map(drop)
+}
+
+/// The permission window's program and the app it belongs to, when this
+/// process runs from the helper app.
+fn window_program() -> Option<(PathBuf, PathBuf)> {
+    let exe = std::env::current_exe().ok()?;
+    let macos = exe.parent()?;
+    let app = macos.parent()?.parent()?.to_path_buf();
+    let program = macos.join(PERMISSIONS);
+    program.is_file().then_some((program, app))
+}
+
+/// Shows the permission window (one at a time). Unasked, at most every ten
+/// minutes, so agents retrying don't keep throwing it at the person.
+fn permissions_window(force: bool) {
+    let run_dir = crate::paths::run_dir();
+    let pid_file = run_dir.join("permissions-window.pid");
+    let open = std::fs::read_to_string(&pid_file)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .is_some_and(crate::util::alive);
+    if open {
+        return;
+    }
+    let shown = run_dir.join("permissions-window.shown");
+    let recent = std::fs::metadata(&shown)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(600));
+    if recent && !force {
+        return;
+    }
+    let _ = std::fs::write(&shown, b"");
+    let Some((program, app)) = window_program() else {
+        // an older helper without the window: macOS's own prompts
+        crate::mirroring::ask_permissions();
+        return;
+    };
+    match Command::new(program).arg(app).spawn() {
+        Ok(mut child) => {
+            let _ = std::fs::write(&pid_file, child.id().to_string());
+            log("iPhone Mirroring helper: showing the permission window");
+            // both granted (it exits 0): this process still can't see the
+            // Screen Recording grant, so quit and let the next call start anew
+            std::thread::spawn(move || {
+                if child.wait().is_ok_and(|s| s.success()) {
+                    if let Some(sock) = SOCK.get() {
+                        let _ = std::fs::remove_file(sock);
+                    }
+                    log(
+                        "iPhone Mirroring helper: permissions granted, restarting on the next call",
+                    );
+                    std::process::exit(0);
+                }
+            });
+        }
+        Err(e) => log(&format!("iPhone Mirroring helper: permission window: {e}")),
+    }
+}
+
+/// The permission window inside the helper app (native/permissions.swift).
+const PERMISSIONS: &str = "berth-permissions";
+const PERMISSIONS_SWIFT: &str = include_str!("../../native/permissions.swift");
+
 /// `sign-mirroring-helper <binary> <out.zip>`: wraps `binary` (a build of
 /// berth-mobile) in the helper app, signs it with this Mac's Apple
 /// Development identity and zips it for a plugin build to ship.
@@ -254,6 +340,26 @@ pub fn make(binary: &Path, out: &Path) -> Result<()> {
     let macos = app.join("Contents/MacOS");
     std::fs::create_dir_all(&macos)?;
     std::fs::copy(binary, macos.join("berth-mobile"))?;
+    // the permission window, for both kinds of Mac
+    let src = work.join("permissions.swift");
+    std::fs::write(&src, PERMISSIONS_SWIFT)?;
+    let mut slices = Vec::new();
+    for arch in ["arm64", "x86_64"] {
+        let out = work.join(format!("permissions-{arch}"));
+        let mut c = Command::new("/usr/bin/xcrun");
+        c.args(["swiftc", "-O", "-target", &format!("{arch}-apple-macos13")])
+            .arg(&src)
+            .arg("-o")
+            .arg(&out);
+        run(c, Duration::from_secs(300), false)?;
+        slices.push(out);
+    }
+    let mut lipo = Command::new("/usr/bin/lipo");
+    lipo.arg("-create")
+        .args(&slices)
+        .arg("-output")
+        .arg(macos.join(PERMISSIONS));
+    run(lipo, Duration::from_secs(60), false)?;
     std::fs::write(
         app.join("Contents/Info.plist"),
         format!(
