@@ -13,6 +13,11 @@
 # $BERTH_MOBILE_HOME/signing in CI), WebDriverAgent is signed here and shipped
 # as wda-signed.zip, its SHA-256 compiled into the binary, so other Macs need
 # no keys. WDA_SIGNED=<zip> ships a zip signed elsewhere.
+#
+# iPhone Mirroring: with the same signing material, a first build of this
+# binary is wrapped in "Berth Mobile Mirroring.app", signed with the team's
+# certificate (macOS permission grants then survive updates) and shipped as
+# mirroring-helper.zip, its SHA-256 compiled into the final binary.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,20 +44,38 @@ else
 	echo "warning: no iPhone signing here: this build ships no signed WebDriverAgent" >&2
 fi
 
-for t in aarch64-apple-darwin x86_64-apple-darwin; do
-	cargo build --release --locked --target "$t"
-done
-lipo -create -output "$OUT/bin/berth-mobile" \
-	target/aarch64-apple-darwin/release/berth-mobile target/x86_64-apple-darwin/release/berth-mobile
-# rust-objcopy can't strip a cross-built slice on every toolchain: strip the fat file here,
-# then ad-hoc sign it again (arm64 macOS refuses to run unsigned code)
-xcrun strip -x "$OUT/bin/berth-mobile"
-codesign --force --sign - "$OUT/bin/berth-mobile"
+# rust-objcopy can't strip a cross-built slice on every toolchain: strip the fat
+# file, then ad-hoc sign it again (arm64 macOS refuses to run unsigned code)
+universal() {
+	for t in aarch64-apple-darwin x86_64-apple-darwin; do
+		cargo build --release --locked --target "$t"
+	done
+	lipo -create -output "$1" \
+		target/aarch64-apple-darwin/release/berth-mobile target/x86_64-apple-darwin/release/berth-mobile
+	xcrun strip -x "$1"
+	codesign --force --sign - "$1"
+}
+
+unset BERTH_MOBILE_MIRROR_SHA256
+HELPER_ZIP=""
+if [ -f "$SIGN_HOME/signing/keychain.pass" ]; then
+	universal "$ROOT/dist/helper-bin"
+	HELPER_ZIP="$ROOT/dist/mirroring-helper.zip"
+	"$ROOT/dist/helper-bin" sign-mirroring-helper "$ROOT/dist/helper-bin" "$HELPER_ZIP"
+	rm -f "$ROOT/dist/helper-bin"
+	export BERTH_MOBILE_MIRROR_SHA256="$(sha "$HELPER_ZIP")"
+	echo "shipping iPhone Mirroring helper $BERTH_MOBILE_MIRROR_SHA256"
+else
+	echo "warning: no signing here: this build ships no iPhone Mirroring helper" >&2
+fi
+
+universal "$OUT/bin/berth-mobile"
 
 cp plugin/skills/berth-mobile/SKILL.md "$OUT/skills/berth-mobile/SKILL.md"
 # Its icon in Settings → Plugins (Vetgo; Shipyard ignores it).
 cp plugin/icon.svg "$OUT/icon.svg"
 [ -n "$WDA_ZIP" ] && cp "$WDA_ZIP" "$OUT/wda-signed.zip"
+[ -n "$HELPER_ZIP" ] && cp "$HELPER_ZIP" "$OUT/mirroring-helper.zip"
 cp ../LICENSE "$OUT/LICENSE"
 
 BIN_SHA=$(sha "$OUT/bin/berth-mobile")

@@ -6,11 +6,15 @@
 //!   berth-mobile settings --json  the switches Shipyard shows
 //!   berth-mobile sign-wda <out.zip>  sign WebDriverAgent with this Mac's signing
 //!                               material, for a plugin build to ship
+//!   berth-mobile sign-mirroring-helper <binary> <out.zip>  wrap a build in the
+//!                               iPhone Mirroring helper app, signed, for a plugin build
+//!   berth-mobile mirror-serve <socket>  the helper app's server (started by `open`)
 //!   berth-mobile version
 
 mod adb;
 mod fetch;
 mod goios;
+mod helper;
 mod ios;
 mod lock;
 mod mcp;
@@ -48,6 +52,23 @@ fn main() {
                 eprintln!("sign-wda: {e}");
                 std::process::exit(1);
             }
+        }
+        "sign-mirroring-helper" => {
+            let (Some(bin), Some(out)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: berth-mobile sign-mirroring-helper <binary> <out.zip>");
+                std::process::exit(2);
+            };
+            if let Err(e) = helper::make(std::path::Path::new(bin), std::path::Path::new(out)) {
+                eprintln!("sign-mirroring-helper: {e}");
+                std::process::exit(1);
+            }
+        }
+        "mirror-serve" => {
+            let sock = args
+                .get(1)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| paths::run_dir().join("mirroring.sock"));
+            helper::serve(&sock)
         }
         "version" | "--version" | "-V" => println!("berth-mobile {}", env!("CARGO_PKG_VERSION")),
         other => {
