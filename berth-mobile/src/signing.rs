@@ -281,12 +281,22 @@ pub fn signed_wda(p: &Profile) -> Result<PathBuf> {
 /// binary's hash, so they survive updates.
 pub fn sign_mac_app(app: &Path) -> Result<()> {
     let id = identity()?;
-    let mut c = Command::new("/usr/bin/codesign");
-    c.args(["--force", "--sign", &id, "--keychain"])
-        .arg(keychain())
-        .args(["--identifier", crate::helper::BUNDLE_ID])
-        .arg(app);
-    run(c, Duration::from_secs(60), false).map(|_| ())
+    let sign = |path: &Path, identifier: &str| -> Result<()> {
+        let mut c = Command::new("/usr/bin/codesign");
+        c.args(["--force", "--sign", &id, "--keychain"])
+            .arg(keychain())
+            .args(["--identifier", identifier])
+            .arg(path);
+        run(c, Duration::from_secs(60), false).map(|_| ())
+    };
+    // inside out: the extra programs in Contents/MacOS, then the app
+    for e in std::fs::read_dir(app.join("Contents/MacOS"))?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name != "berth-mobile" {
+            sign(&e.path(), &format!("{}.{name}", crate::helper::BUNDLE_ID))?;
+        }
+    }
+    sign(app, crate::helper::BUNDLE_ID)
 }
 
 /// For `status`: None when signing is ready, else what is missing.

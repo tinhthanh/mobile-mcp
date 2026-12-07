@@ -236,15 +236,30 @@ fn grantee() -> &'static str {
 }
 
 fn problem_without_window() -> Option<String> {
-    if !unsafe { AXIsProcessTrusted() } {
+    permission_problem()
+}
+
+/// The missing permission, if any, in words for the agent. The helper also
+/// records what it found, for `status` (which mustn't start it).
+pub fn permission_problem() -> Option<String> {
+    let (ax, sc) = unsafe { (AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()) };
+    if crate::helper::in_helper() {
+        crate::helper::record_permissions(ax, sc);
+    }
+    let how = if crate::helper::in_helper() {
+        "ask the person to follow the \u{201c}Berth Mobile Mirroring\u{201d} window that opened (or Shipyard → Settings → Plugins → Mobile → Set up…), then try again"
+    } else {
+        "System Settings → Privacy & Security"
+    };
+    if !ax {
         return Some(format!(
-            "macOS hasn't allowed {} to control the computer: System Settings → Privacy & Security → Accessibility",
+            "macOS hasn't allowed {} to control the computer (Accessibility): {how}",
             grantee()
         ));
     }
-    if !unsafe { CGPreflightScreenCaptureAccess() } {
+    if !sc {
         return Some(format!(
-            "macOS hasn't allowed {} to record the screen: System Settings → Privacy & Security → Screen & System Audio Recording",
+            "macOS hasn't allowed {} to record the screen (Screen Recording): {how}",
             grantee()
         ));
     }
@@ -783,6 +798,12 @@ fn local_launch(name: &str) -> Result<()> {
 /// which macOS doesn't let control the computer; VS Code, say, may).
 fn remote() -> bool {
     !crate::helper::in_helper() && !permitted() && crate::helper::available()
+}
+
+/// Whether mirroring here goes through the helper app (for `status` and
+/// `setup`; checks this process's permissions only).
+pub fn needs_helper() -> bool {
+    remote()
 }
 
 /// What stops mirroring from being used right now, or None when it can be.
