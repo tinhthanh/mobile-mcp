@@ -13,6 +13,10 @@ Shipyard → Settings → Plugins → **Install from URL**:
 (leave the SHA-256 empty: the `.sha256` beside it is used). Allow it; its setup
 runs at once. To put it on a box, turn the box on under the plugin.
 
+Claude Code reads its agents (the repo's `.claude/agents/android-tester.md`,
+or a copy in `~/.claude/agents/`) and MCP servers when a session starts: after
+installing or updating, start a new session before asking for them.
+
 Local build: `scripts/package.sh --install` (needs Xcode command line tools
 and the `x86_64-apple-darwin` Rust target), then allow it in Settings → Plugins.
 

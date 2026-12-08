@@ -256,6 +256,19 @@ impl Device {
         self.adb_text(&all)
     }
 
+    /// Whether the phone shows its lock screen or sleeps (the screen is off).
+    pub fn locked(&self) -> bool {
+        self.shell(&[
+            "dumpsys power | grep mWakefulness= ; dumpsys window | grep -E 'isKeyguardShowing|mDreamingLockscreen'",
+        ])
+        .is_ok_and(|s| {
+            s.contains("mWakefulness=Asleep")
+                || s.contains("mWakefulness=Dozing")
+                || s.contains("isKeyguardShowing=true")
+                || s.contains("mDreamingLockscreen=true")
+        })
+    }
+
     pub fn getprop(&self, name: &str) -> String {
         self.shell(&["getprop", name])
             .map(|s| s.trim().to_string())

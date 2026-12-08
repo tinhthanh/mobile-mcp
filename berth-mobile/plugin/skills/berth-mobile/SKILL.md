@@ -24,7 +24,9 @@ as theirs.
 4. When you know the next actions, send them in one `steps` call:
    `["launch com.x", "tap Login", "type a@b.c", "enter", "wait Home"]`.
    Prefer `tap <text>` over coordinates.
-5. Use `wait {text}` (or `gone`) instead of reading the screen again and again.
+5. Use `wait {text}` (or `gone`) instead of reading the screen again and again;
+   `wait {stable:true}` (step `"stable"`) waits until a loading page stops
+   changing.
 
 One call at a time: never send several phone tools in parallel, the phone
 needs them in order. Other agents may share the phone; a call waits up to two
@@ -35,6 +37,8 @@ minutes for them and then says the phone is busy.
 - Games, canvas or Flutter screens with few lines: `screen {ocr:true}`.
 - Layout or colour checks: `screen {image:true}` — a JPEG, costs far more
   tokens than text; use only when the check is visual.
+- Evidence for a report: `screen {save:true}` saves a PNG on the computer the
+  phone is plugged into and returns its path with the text screen.
 - `swipe up` reveals items below the fold; `tap <text>` fails fast with the
   current screen when the item is not visible.
 
@@ -42,8 +46,9 @@ minutes for them and then says the phone is busy.
 
 - `devices` lists iPhones by UDID with `ios<version>`; a line ending in
   "(not usable: …)" says what the person must set up first.
-- The first call starts WebDriverAgent on the phone (10–60 s); later reads
-  take well under a second. It stops by itself when nobody uses the phone.
+- The first call starts WebDriverAgent on the phone (10–60 s); a call that
+  returns "WebDriverAgent is still starting… call again in about 30 s" is
+  expected, so call again. Later reads take well under a second. It stops by itself when nobody uses the phone.
 - `app` takes bundle ids: `com.apple.Preferences`, `com.apple.mobilesafari`;
   `app {action:"list"}` lists them.
 - There is no BACK key: tap the app's back button (usually top left), or
@@ -51,6 +56,12 @@ minutes for them and then says the phone is busy.
 - `app=… (locked…)` or "The iPhone is locked": stop and ask the person to
   unlock it. Never try to enter the passcode.
 - `net` is Android only.
+
+## Android
+
+- `app=… (locked…)`: the phone sleeps or shows its lock screen. Ask the
+  person to unlock it (never enter a PIN). "Stay awake" in Developer options
+  keeps it on while charging: suggest it, don't change it yourself.
 
 ### Through iPhone Mirroring (device `mirroring`)
 
@@ -64,9 +75,10 @@ Mac's own iPhone Mirroring window:
   Vietnamese accents especially: `tap`/`wait` by text fall back to ignoring
   accents ("Đồng hồ" finds "Đồng hó"), so write the name correctly.
 - `app {action:"launch", package:"<app name as on the Home Screen>"}` (a
-  name, not a bundle id) opens Spotlight and types it, then stops: tap the
-  app's own result (under "Kết quả phù hợp nhất" / "Top Hit"), never a
-  message or web suggestion. `list` and `stop` don't exist here.
+  name, not a bundle id) opens Spotlight and types it. When the top hit is
+  that app it opens it; otherwise it stops at the results: tap the app's own
+  result (under "Kết quả phù hợp nhất" / "Top Hit"), never a message or web
+  suggestion. `list` and `stop` don't exist here.
 - `type` pastes through the shared clipboard (any language), about 2.5 s.
 - Keys: HOME and ENTER only. Swipes move the Mac's pointer for a moment.
 - On the Home Screen an app's name doesn't take taps, its icon does:

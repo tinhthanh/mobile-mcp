@@ -14,6 +14,9 @@ use crate::{goios, lock, signing};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one call waits for a starting WebDriverAgent before telling the
+/// agent to come back: MCP clients give up on calls that take a minute.
+const START_WAIT: Duration = Duration::from_secs(25);
 pub const IDLE_STOP: Duration = Duration::from_secs(5 * 60);
 
 pub struct IosPhone {
@@ -148,11 +151,23 @@ impl IosPhone {
             goios::ensure_image(&self.udid)?;
             self.spawn_wda(&bundle)?;
         }
-        let deadline = Instant::now() + START_TIMEOUT;
+        // the runner started by an earlier call counts toward the minute
+        let started = std::fs::metadata(&pid_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .unwrap_or_default();
+        let deadline = Instant::now() + START_TIMEOUT.saturating_sub(started);
+        let give_back = Instant::now() + START_WAIT;
         let mut restarts = 0;
         while Instant::now() < deadline {
             if self.ready() {
                 return Ok(());
+            }
+            if Instant::now() >= give_back {
+                return Err(Error::actionable(
+                    "WebDriverAgent is still starting on the iPhone (the first use takes up to a minute): call again in about 30 s",
+                ));
             }
             // the runner dies when the tunnel reconnects (the phone locked, the
             // cable moved): start it again rather than wait for nothing

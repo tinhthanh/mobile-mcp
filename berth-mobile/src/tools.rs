@@ -152,9 +152,9 @@ pub fn definitions() -> Value {
         ),
         tool(
             "screen",
-            "Read the screen as compact text. ocr=true reads text by OCR (games, canvas); image=true returns a JPEG instead, costing far more tokens.",
+            "Read the screen as compact text. ocr=true reads text by OCR (games, canvas); image=true returns a JPEG instead, costing far more tokens; save=true writes a PNG on this computer and returns its path with the text.",
             obj(
-                json!({"device": device, "ocr": {"type": "boolean"}, "image": {"type": "boolean"}}),
+                json!({"device": device, "ocr": {"type": "boolean"}, "image": {"type": "boolean"}, "save": {"type": "boolean"}}),
                 &[]
             ),
             &ro
@@ -206,16 +206,16 @@ pub fn definitions() -> Value {
         ),
         tool(
             "wait",
-            "Wait until text appears (or is gone) on screen, then return the screen.",
+            "Wait until text appears (or is gone) on screen, or with stable=true until the screen stops changing (a page that loads), then return the screen.",
             obj(
-                json!({"device": device, "text": {"type": "string"}, "gone": {"type": "boolean"}, "timeout": {"type": "integer", "description": "ms, default 10000"}}),
-                &["text"]
+                json!({"device": device, "text": {"type": "string"}, "gone": {"type": "boolean"}, "stable": {"type": "boolean"}, "timeout": {"type": "integer", "description": "ms, default 10000"}}),
+                &[]
             ),
             &ro
         ),
         tool(
             "steps",
-            "Run actions in order, then return the final screen; stops at the first failure. Each item: \"tap <text|x,y>\", \"long <text|x,y>\", \"type <text>\", \"enter\", \"key <BUTTON>\", \"swipe <up|down|left|right>\", \"wait <text>\", \"gone <text>\", \"launch <package>\", \"stop <package>\", \"sleep <ms>\".",
+            "Run actions in order, then return the final screen; stops at the first failure. Each item: \"tap <text|x,y>\", \"long <text|x,y>\", \"type <text>\", \"enter\", \"key <BUTTON>\", \"swipe <up|down|left|right>\", \"wait <text>\", \"gone <text>\", \"stable\", \"launch <package>\", \"stop <package>\", \"sleep <ms>\".",
             obj(
                 json!({"device": device, "steps": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_STEPS}}),
                 &["steps"]
@@ -339,6 +339,37 @@ impl State {
             Some(p) => p.screenshot(),
             None => self.device(id)?.screenshot(),
         }
+    }
+
+    /// A screenshot kept as a file, for a bug report or a person to look at.
+    fn save_shot(&mut self, id: &str) -> Result<String> {
+        if let Ok(who) = std::env::var(crate::share::SHARED_ENV) {
+            actionable!(
+                "save writes on the computer the phone is plugged into, not {who}'s: use image=true"
+            );
+        }
+        let png = self.screenshot(id)?;
+        let dir = crate::paths::state_dir().join("shots");
+        crate::paths::ensure_private(&dir)?;
+        let name: String = id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = dir.join(format!(
+            "{name}-{}.png",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, png)?;
+        Ok(path.display().to_string())
     }
 
     fn do_tap(&mut self, id: &str, x: i64, y: i64, mode: &str) -> Result<()> {
@@ -511,7 +542,16 @@ impl State {
             }
             via = " (ocr)";
         }
-        let mut out = vec![format!("app={}{via}", screen.app)];
+        // the lock screen is systemui; a sleeping phone shows next to nothing
+        let locked = if (screen.app == "com.android.systemui"
+            || body.len() < OCR_FALLBACK_MIN_LINES)
+            && dev.locked()
+        {
+            " (locked: ask the person to unlock the phone; \"Stay awake\" in Developer options keeps it on while charging)"
+        } else {
+            ""
+        };
+        let mut out = vec![format!("app={}{via}{locked}", screen.app)];
         out.extend(body);
         Ok(out.join("\n"))
     }
@@ -651,7 +691,13 @@ impl State {
         if is_mirror(id) {
             // no bundle ids through the mirror: the app's name, through Spotlight
             return if action == "launch" {
-                crate::mirroring::launch(pkg)
+                crate::mirroring::launch(pkg)?;
+                // Spotlight's top hit is the app: open it, as a launch would
+                let screen = self.capture_screen(id, false)?;
+                if let Some((x, y)) = crate::screen::top_hit(&screen, pkg) {
+                    self.do_tap(id, x, y, "tap")?;
+                }
+                Ok(())
             } else {
                 Err(Error::actionable(
                     "iPhone Mirroring can't stop apps: swipe the app away in the app switcher",
@@ -671,6 +717,28 @@ impl State {
             dev.launch_app(pkg)
         } else {
             dev.terminate_app(pkg)
+        }
+    }
+
+    /// Polls until two reads in a row show the same labels and there is
+    /// something on screen: a page done loading.
+    fn wait_stable(&mut self, id: &str, timeout_ms: u64) -> Result<String> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.min(MAX_WAIT_MS));
+        let mut previous = self.capture_screen(id, false)?;
+        loop {
+            sleep_ms(POLL_MS);
+            let screen = self.capture_screen(id, false)?;
+            let labels = crate::screen::labels(&screen);
+            if labels.len() >= 3 && labels == crate::screen::labels(&previous) {
+                return Ok(screen);
+            }
+            if Instant::now() >= deadline {
+                self.last_screen.insert(id.to_string(), screen.clone());
+                actionable!(
+                    "Timed out waiting for the screen to settle. Current screen:\n{screen}\n"
+                );
+            }
+            previous = screen;
         }
     }
 
@@ -730,6 +798,9 @@ impl State {
             "swipe" => self.do_swipe(id, Direction::parse(&rest)?, None, None)?,
             "wait" | "gone" => {
                 self.wait_for(id, &rest, verb == "gone", DEFAULT_WAIT_MS)?;
+            }
+            "stable" => {
+                self.wait_stable(id, DEFAULT_WAIT_MS)?;
             }
             "launch" | "stop" => self.app(id, &verb, Some(&rest))?,
             "sleep" => sleep_ms(rest.parse::<u64>().unwrap_or(0).min(MAX_WAIT_MS)),
@@ -852,9 +923,14 @@ impl State {
                         mime,
                     });
                 }
+                let saved = if a.flag("save") {
+                    format!("saved {}\n", self.save_shot(&id)?)
+                } else {
+                    String::new()
+                };
                 self.last_screen.remove(&id);
                 let s = self.capture_screen(&id, a.flag("ocr"))?;
-                self.report(&id, s)
+                format!("{saved}{}", self.report(&id, s))
             }
             "tap" => {
                 let xy = a.int("x").zip(a.int("y"));
@@ -891,7 +967,11 @@ impl State {
                     .int("timeout")
                     .map(|t| t.max(0) as u64)
                     .unwrap_or(DEFAULT_WAIT_MS);
-                let s = self.wait_for(&id, &a.req_str("text")?, a.flag("gone"), timeout)?;
+                let s = match a.str("text").filter(|t| !t.is_empty()) {
+                    Some(text) => self.wait_for(&id, &text, a.flag("gone"), timeout)?,
+                    None if a.flag("stable") => self.wait_stable(&id, timeout)?,
+                    None => actionable!("Give text, or stable=true"),
+                };
                 self.report(&id, s)
             }
             "steps" => {

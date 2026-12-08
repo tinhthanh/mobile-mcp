@@ -373,6 +373,52 @@ fn find_with(screen: &str, text: &str, normalize: fn(&str) -> String) -> Option<
     })
 }
 
+/// Spotlight's "Top Hit" for `name` read through iPhone Mirroring (OCR): the
+/// point of the first result under the heading when it is exactly that name
+/// (accents aside), else None (then the agent picks from the results).
+pub fn top_hit(screen: &str, name: &str) -> Option<(i64, i64)> {
+    let rows: Vec<(String, i64, i64)> = screen
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let bar = line.rfind('|')?;
+            let point = line[bar + 1..].split(' ').next().unwrap_or("");
+            let (x, y) = point.split_once(',')?;
+            let mark = line.chars().next().unwrap_or(' ');
+            Some((
+                fold(&line[mark.len_utf8().min(bar)..bar]),
+                x.parse().ok()?,
+                y.parse().ok()?,
+            ))
+        })
+        .collect();
+    let head = rows
+        .iter()
+        .find(|r| r.0.contains("ket qua phu hop nhat") || r.0.contains("top hit"))?;
+    let wanted = fold(name);
+    rows.iter()
+        .filter(|r| r.2 > head.2 && r.2 < head.2 + 150)
+        .min_by_key(|r| r.2)
+        .filter(|r| r.0 == wanted)
+        .map(|r| (r.1, r.2))
+}
+
+/// The labels of a screen, for telling whether it stopped changing: OCR
+/// coordinates jitter by a pixel and the status bar is noise.
+pub fn labels(screen: &str) -> std::collections::BTreeSet<String> {
+    screen
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let bar = l.rfind('|')?;
+            let mark = l.chars().next().unwrap_or(' ');
+            let label = fold(&l[mark.len_utf8().min(bar)..bar]);
+            // clock, signal and battery glyphs
+            (label.chars().filter(|c| c.is_alphabetic()).count() >= 3).then_some(label)
+        })
+        .collect()
+}
+
 /// On an iPhone Home Screen read through iPhone Mirroring (OCR), how far
 /// above an app's name its icon sits: tapping the name there does nothing.
 /// The Home Screen is told by its search pill ("Tìm kiếm" / "Search") as the
@@ -408,6 +454,26 @@ mod tests {
     use super::*;
 
     const HOME: &str = "app=iPhone Mirroring (ocr)\n*10:29|49,60\n*Hồ Chí Minh|68,104\n*FaceTime|49,286\n*Lịch|113,286\n*Camera|243,285\n*Sức khỏe|50,497\n*Cài đặt|179,498\n*Google Maps|243,498\n*Q Tìm kiếm|146,542";
+
+    #[test]
+    fn top_hit_only_when_it_is_the_app() {
+        let spot = "app=iPhone Mirroring (ocr)\n*Kết quả phù hợp nhất|69,91\n*•ll -|229,61\n*Cải đặt|56,171\n*Gợi ý|31,210\n*Cài đặt chung|80,240";
+        assert_eq!(top_hit(spot, "Cài đặt"), Some((56, 171)));
+        assert_eq!(top_hit(spot, "Cài đặt chung"), None, "not the first result");
+        assert_eq!(
+            top_hit("app=x\n*Cài đặt|56,171", "Cài đặt"),
+            None,
+            "no heading"
+        );
+    }
+
+    #[test]
+    fn labels_ignore_jitter_and_glyphs() {
+        let a = "app=x\n*17:11|49,61\n*•ll -|229,61\n*Cài đặt|147,92\n*Wi-Fi|73,306";
+        let b = "app=x\n*17:12|48,60\n*•Il ?|230,60\n*Cài đặt|148,93\n*Wi-Fi|74,305";
+        assert_eq!(labels(a), labels(b));
+        assert_eq!(labels(a).len(), 2);
+    }
 
     #[test]
     fn ocr_matches_ignore_accents_only_as_a_fallback() {
