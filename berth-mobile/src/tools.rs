@@ -10,7 +10,7 @@ use crate::actionable;
 use crate::adb::{self, BUTTONS, Device, Direction};
 use crate::ios::IosPhone;
 use crate::net::NetCapture;
-use crate::screen::{SCREEN_LEGEND, compact_screen, find_line};
+use crate::screen::{Found, SCREEN_LEGEND, compact_screen, find_line, find_line_ocr};
 use crate::settings;
 use crate::uia2::{self, Uia2};
 use crate::util::{Error, Result, log, sleep_ms};
@@ -71,6 +71,15 @@ fn ios_devices() -> Vec<String> {
 
 fn is_mirror(id: &str) -> bool {
     id == crate::mirroring::DEVICE_ID
+}
+
+/// The line for `text`; iPhone Mirroring's screen is OCR, so accents may be off.
+fn find_text(id: &str, screen: &str, text: &str) -> Option<Found> {
+    if is_mirror(id) {
+        find_line_ocr(screen, text)
+    } else {
+        find_line(screen, text)
+    }
 }
 
 /// PNG width in pixels, from its header.
@@ -574,11 +583,11 @@ impl State {
                     Some(s) => s,
                     None => self.capture_screen(id, false)?,
                 };
-                let mut found = find_line(&screen, text);
+                let mut found = find_text(id, &screen, text);
                 while found.is_none() && Instant::now() < deadline {
                     sleep_ms(POLL_MS);
                     screen = self.capture_screen(id, false)?;
-                    found = find_line(&screen, text);
+                    found = find_text(id, &screen, text);
                 }
                 let Some(f) = found else {
                     self.last_screen.insert(id.to_string(), screen.clone());
@@ -670,7 +679,7 @@ impl State {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.min(MAX_WAIT_MS));
         loop {
             let screen = self.capture_screen(id, false)?;
-            if find_line(&screen, text).is_some() != gone {
+            if find_text(id, &screen, text).is_some() != gone {
                 return Ok(screen);
             }
             if Instant::now() >= deadline {
