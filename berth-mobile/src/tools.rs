@@ -802,7 +802,7 @@ impl State {
         if crate::mirroring::enabled() {
             iphones.push(match crate::mirroring::problem() {
                 None => format!(
-                    "{} iPhone through iPhone Mirroring (OCR; app launch takes a name; swipes move the Mac's pointer)",
+                    "{} iPhone_via_iPhone_Mirroring ocr (a device: pass device=\"mirroring\"; screen read by OCR, app launch takes a name, swipes move the Mac's pointer)",
                     crate::mirroring::DEVICE_ID
                 ),
                 Some(p) => format!("{} not usable: {p}", crate::mirroring::DEVICE_ID),

@@ -12,7 +12,9 @@ as theirs.
 ## Loop
 
 1. Omit `device` when one phone is connected. Call `devices` only when a tool
-   says several are connected, or none is.
+   says several are connected, or none is. Every line `devices` prints is a
+   device you can pass as `device`: `<id> <model> <os>`, including the line
+   `mirroring iPhone_via_iPhone_Mirroring ocr …` (an iPhone, see below).
 2. `screen` reads the screen as one line per element:
    `<mark><label>|x,y [flags]`. Marks: `*` tappable, `#` text input,
    `~` scrollable, space = plain text. Flags: `on`, `sel`, `off` (disabled),
@@ -53,7 +55,9 @@ minutes for them and then says the phone is busy.
 ### Through iPhone Mirroring (device `mirroring`)
 
 A fallback the person turns on in Shipyard, for an iPhone WebDriverAgent
-can't reach. It works the Mac's own iPhone Mirroring window:
+can't reach. When `devices` lists `mirroring …`, that is a real iPhone you
+can use, not a note: pass `device: "mirroring"` on every call. It works the
+Mac's own iPhone Mirroring window:
 
 - The screen is read by OCR: every line is marked `*` (OCR can't tell a
   button from a label) and there are no flags. Expect small OCR typos,
