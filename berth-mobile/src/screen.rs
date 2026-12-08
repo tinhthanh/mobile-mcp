@@ -314,9 +314,29 @@ pub struct Found {
     pub matches: usize,
 }
 
+/// `normalize` without accents: OCR gets Vietnamese marks wrong ("Đồng hồ"
+/// read as "Đồng hó", "Cài đặt" as "Cải đặt"), the letters right.
+fn fold(s: &str) -> String {
+    normalize(s)
+        .nfd()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| if c == 'đ' { 'd' } else { c })
+        .collect()
+}
+
 /// The line to tap for `text`: an exact label part on a tappable line wins,
 /// then exact on any line, then a substring.
 pub fn find_line(screen: &str, text: &str) -> Option<Found> {
+    find_with(screen, text, normalize)
+}
+
+/// `find_line` for a screen read by OCR: when nothing matches, matches again
+/// ignoring accents.
+pub fn find_line_ocr(screen: &str, text: &str) -> Option<Found> {
+    find_line(screen, text).or_else(|| find_with(screen, text, fold))
+}
+
+fn find_with(screen: &str, text: &str, normalize: fn(&str) -> String) -> Option<Found> {
     let wanted = normalize(text);
     let mut rows: Vec<(u8, String, i64, i64)> = Vec::new();
     for line in screen.lines().skip(1) {
@@ -388,6 +408,16 @@ mod tests {
     use super::*;
 
     const HOME: &str = "app=iPhone Mirroring (ocr)\n*10:29|49,60\n*Hồ Chí Minh|68,104\n*FaceTime|49,286\n*Lịch|113,286\n*Camera|243,285\n*Sức khỏe|50,497\n*Cài đặt|179,498\n*Google Maps|243,498\n*Q Tìm kiếm|146,542";
+
+    #[test]
+    fn ocr_matches_ignore_accents_only_as_a_fallback() {
+        let home = "app=iPhone Mirroring (ocr)\n*Đồng hó|244,356\n*Cải đặt|245,496\n*Cài|10,10";
+        assert_eq!(find_line(home, "Đồng hồ"), None);
+        assert_eq!(find_line_ocr(home, "Đồng hồ").map(|f| f.y), Some(356));
+        assert_eq!(find_line_ocr(home, "cài đặt").map(|f| f.y), Some(496));
+        // an exact match wins over a folded one
+        assert_eq!(find_line_ocr(home, "Cài").map(|f| f.y), Some(10));
+    }
 
     #[test]
     fn home_icon_offset_only_on_the_home_screen() {

@@ -56,7 +56,9 @@ A fallback the person turns on in Shipyard, for an iPhone WebDriverAgent
 can't reach. It works the Mac's own iPhone Mirroring window:
 
 - The screen is read by OCR: every line is marked `*` (OCR can't tell a
-  button from a label) and there are no flags. Expect small OCR typos.
+  button from a label) and there are no flags. Expect small OCR typos,
+  Vietnamese accents especially: `tap`/`wait` by text fall back to ignoring
+  accents ("Đồng hồ" finds "Đồng hó"), so write the name correctly.
 - `app {action:"launch", package:"<app name as on the Home Screen>"}` (a
   name, not a bundle id) opens Spotlight and types it, then stops: tap the
   app's own result (under "Kết quả phù hợp nhất" / "Top Hit"), never a
