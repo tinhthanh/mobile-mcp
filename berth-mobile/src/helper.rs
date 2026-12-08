@@ -34,6 +34,8 @@ const IDLE_SECS: u64 = 15 * 60;
 const BUNDLED_SHA256: Option<&str> = option_env!("BERTH_MOBILE_MIRROR_SHA256");
 
 static IN_HELPER: AtomicBool = AtomicBool::new(false);
+/// A request is being handled (a PIN dialog may be open for minutes).
+static BUSY: AtomicBool = AtomicBool::new(false);
 /// The helper's socket, removed when it quits.
 static SOCK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -235,6 +237,7 @@ pub fn serve(sock: &Path, quiet: bool) -> ! {
             continue;
         }
         let mut quit = false;
+        BUSY.store(true, Ordering::SeqCst);
         let answer = match serde_json::from_str::<Value>(line.trim()) {
             Ok(req)
                 if matches!(
@@ -265,6 +268,7 @@ pub fn serve(sock: &Path, quiet: bool) -> ! {
             Err(_) => json!({"error": "bad request"}),
         };
         let _ = w.write_all(format!("{answer}\n").as_bytes());
+        BUSY.store(false, Ordering::SeqCst);
         LAST.store(unix_secs(), Ordering::Relaxed);
         if quit {
             let _ = std::fs::remove_file(sock);
@@ -340,12 +344,18 @@ fn permissions_window(force: bool) {
         Ok(mut child) => {
             let _ = std::fs::write(&pid_file, child.id().to_string());
             log("iPhone Mirroring helper: showing the permission window");
-            // both granted (it exits 0): this process still can't see the
-            // Screen Recording grant, so quit and let the next call start anew
+            // both granted (it exits 0): a grant made just now isn't visible
+            // to this process (Screen Recording), so quit and let the next
+            // call start anew; not while a request (a PIN dialog) is open
             std::thread::spawn(move || {
-                if child.wait().is_ok_and(|s| s.success()) {
+                if child.wait().is_ok_and(|s| s.success())
+                    && crate::mirroring::permission_problem().is_some()
+                {
                     if let Some(sock) = SOCK.get() {
                         let _ = std::fs::remove_file(sock);
+                    }
+                    while BUSY.load(Ordering::SeqCst) {
+                        sleep_ms(200);
                     }
                     log(
                         "iPhone Mirroring helper: permissions granted, restarting on the next call",
