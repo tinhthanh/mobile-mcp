@@ -9,6 +9,8 @@
 //!   berth-mobile sign-mirroring-helper <binary> <out.zip>  wrap a build in the
 //!                               iPhone Mirroring helper app, signed, for a plugin build
 //!   berth-mobile mirror-serve <socket>  the helper app's server (started by `open`)
+//!   berth-mobile remote user@host | --off  use the phones of another box (over ssh)
+//!   berth-mobile allow-remote '<key>'  on the box with the phones: let that key in
 //!   berth-mobile version
 
 mod adb;
@@ -23,6 +25,7 @@ mod net;
 mod ocr;
 mod paths;
 mod pcap;
+mod remote;
 mod screen;
 mod screen_ios;
 mod settings;
@@ -39,7 +42,25 @@ use serde_json::{Value, json};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).unwrap_or("mcp") {
-        "mcp" | "--stdio" => serve(),
+        "mcp" | "--stdio" => match remote::target() {
+            Some(t) => remote::exec_mcp(&t),
+            None => serve(),
+        },
+        "remote" | "allow-remote" => {
+            let Some(arg) = args.get(1) else {
+                eprintln!("usage: berth-mobile remote user@host | --off, or allow-remote '<key>'");
+                std::process::exit(2);
+            };
+            let r = if args[0] == "remote" {
+                remote::setup(arg)
+            } else {
+                remote::allow(&args[1..].join(" "))
+            };
+            if let Err(e) = r {
+                eprintln!("{}: {e}", args[0]);
+                std::process::exit(1);
+            }
+        }
         "setup" => std::process::exit(setup()),
         "status" => println!("{}", status()),
         "settings" => println!("{}", settings::list_json()),
@@ -118,7 +139,30 @@ fn serve() {
     tools::shutdown(&state);
 }
 
+/// `status` of a box that uses another box's phones: whether that box answers.
+fn remote_status(target: &str) -> Value {
+    let (version, problem) = match remote::check(target) {
+        Ok(v) => (Some(v), vec![]),
+        Err(e) => (
+            None,
+            vec![format!(
+                "Không kết nối được tới box {target} (nơi cắm điện thoại): {e}. Kiểm tra box đó đang bật, có plugin mobile và đã chạy berth-mobile allow-remote"
+            )],
+        ),
+    };
+    json!({
+        "ready": problem.is_empty(),
+        "problem": problem,
+        "remote": target,
+        "remoteVersion": version,
+        "settings": settings::list_json()["settings"],
+    })
+}
+
 fn status() -> Value {
+    if let Some(t) = remote::target() {
+        return remote_status(&t);
+    }
     let adb = adb::find_adb(false);
     let version = adb.as_deref().and_then(adb::adb_version);
     let pinned = version.as_deref() == Some(adb::ADB_VERSION)
@@ -217,6 +261,21 @@ fn setup() -> i32 {
     let _ = paths::ensure_private(&paths::state_dir());
     if std::env::var_os("LOG_FILE").is_none() {
         unsafe { std::env::set_var("LOG_FILE", &log_path) };
+    }
+    // the phones are on another box: its own setup prepares them
+    if let Some(t) = remote::target() {
+        return match remote::check(&t) {
+            Ok(v) => {
+                util::log(&format!(
+                    "setup: using the phones of {t} (berth-mobile {v})"
+                ));
+                0
+            }
+            Err(e) => {
+                util::log(&format!("setup: {t} doesn't answer: {e}"));
+                1
+            }
+        };
     }
     let adb = match adb::find_adb(false) {
         Some(p) if adb::adb_version(&p).as_deref() == Some(adb::ADB_VERSION) => p,
