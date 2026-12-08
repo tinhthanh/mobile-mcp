@@ -424,19 +424,6 @@ pub fn spotlight_up(lines: &[String]) -> bool {
     })
 }
 
-/// Whether Spotlight shows results for `name` (its heading, or the name
-/// typed in the search field), read through iPhone Mirroring.
-pub fn spotlight_open(screen: &str, name: &str) -> bool {
-    let wanted = fold(name);
-    screen.lines().skip(1).any(|l| {
-        let text = l.rsplit_once('|').map_or(l, |(t, _)| t);
-        let label = fold(text.trim_start_matches(['*', '#', '~', ' ']));
-        label.contains("ket qua phu hop nhat")
-            || label.contains("top hit")
-            || (!wanted.is_empty() && label.contains(&wanted) && label.len() > wanted.len())
-    })
-}
-
 /// The labels of a screen, for telling whether it stopped changing: OCR
 /// coordinates jitter by a pixel and the status bar is noise.
 pub fn labels(screen: &str) -> std::collections::BTreeSet<String> {
@@ -516,22 +503,6 @@ mod tests {
             "*Cài đặt|238,171".to_string(),
         ];
         assert!(spotlight_up(&siri));
-    }
-
-    #[test]
-    fn spotlight_seen_or_not() {
-        let spot = "app=x\n*Kết quả phù hợp nhất|69,91\n*Đồng hồ|55,170";
-        assert!(spotlight_open(spot, "Đồng hồ"));
-        assert!(
-            !spotlight_open(HOME, "Cài đặt"),
-            "the home screen has the app's name only"
-        );
-        let siri =
-            "app=x\n*Gợi ý của Siri|50,91\n*RustDesk|54,171\n*Cài đặt|238,171\n*Tìm kiếm|73,211";
-        assert!(
-            !spotlight_open(siri, "Cài đặt"),
-            "Spotlight open, nothing typed"
-        );
     }
 
     #[test]
