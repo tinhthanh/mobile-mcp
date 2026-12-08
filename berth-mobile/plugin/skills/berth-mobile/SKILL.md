@@ -63,14 +63,21 @@ can't reach. It works the Mac's own iPhone Mirroring window:
   message or web suggestion. `list` and `stop` don't exist here.
 - `type` pastes through the shared clipboard (any language), about 2.5 s.
 - Keys: HOME and ENTER only. Swipes move the Mac's pointer for a moment.
-- "unchanged" after an action that should have changed the screen: iPhone
-  Mirroring stopped passing input on. Ask the person to quit it (⌘Q) and
-  open it again; don't retry in a loop.
+- "unchanged" after a tap that should have changed the screen: tap once
+  more on the icon or button itself (the first touch after iPhone Mirroring
+  connects can be dropped). Still "unchanged": iPhone Mirroring stopped
+  passing input on. Ask the person to quit it (⌘Q) and open it again; if
+  taps still do nothing while HOME works, ask them to restart the iPhone.
+  Don't retry in a loop.
+- "Connection Paused" / "iPhone Mirroring Is Locked" (Mac password): ask the
+  person to resume or unlock it; never type a password.
 - While you act the person shouldn't use the Mac's mouse or keyboard.
-- "not usable: macOS hasn't allowed “Berth Mobile Mirroring” …": ask the
-  person to turn it on in System Settings → Privacy & Security (both
-  Accessibility and Screen & System Audio Recording), then call `devices`
-  again. Don't work around it (no scripts, no other plugins).
+- "not usable: macOS hasn't allowed “Berth Mobile Mirroring” …": a window
+  “Cho phép Berth Mobile Mirroring” has opened on the Mac; ask the person to
+  follow it (or Shipyard → Settings → Plugins → Mobile → Set up…), then call
+  `devices` again. Don't work around it (no scripts, no other plugins).
+- A low-battery or other system alert blocks taps: dismiss it with its
+  neutral button ("Đóng"/"Close").
 
 ## Network
 
