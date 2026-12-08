@@ -52,32 +52,26 @@ no other live process used it in the last 5 minutes (`run/<serial>/uia2.<pid>`).
 
 ## Phones on another box
 
-A box can use the phones plugged into another box (both with the mobile
-plugin, reachable over ssh, e.g. in the same tailnet). On the box that
-borrows, `berth-mobile mcp` then becomes `ssh` to the other box, whose key
-may only run that box's own plugin (`berthd plugin-mcp mobile mobile`,
-forced in `authorized_keys` with `restrict`: no shell, no forwarding). So
-adb, WebDriverAgent, iPhone Mirroring, `net` and the per-phone locks all
-run where the phones are, and agents of both boxes share them safely.
+Boxes in one tailnet can lend each other their phones, with switches only
+(Settings → Plugins → Mobile):
 
-```
-# on the box that borrows (e.g. mac-m4)
-~/.berth/plugins/mobile/bin/berth-mobile remote thanhhuynh@mac-m4-02
-#   makes state/remote/id_ed25519 once and prints the allow-remote line
+- on the box with the phones: "Cho box <name> dùng điện thoại cắm ở máy
+  này", one switch per tailnet box (off by default);
+- on the box that borrows: "Dùng điện thoại cắm ở box <name>", listed for
+  the boxes that share with it.
 
-# on the box with the phones (e.g. mac-m4-02), Remote Login on
-~/.berth/plugins/mobile/bin/berth-mobile allow-remote 'ssh-ed25519 AAAA… berth-mobile@mac-m4'
-
-# back on the borrowing box
-~/.berth/plugins/mobile/bin/berth-mobile status   # {"ready":true,"remote":…,"remoteVersion":…}
-~/.berth/plugins/mobile/bin/berth-mobile remote --off   # use its own phones again
-```
-
-The first connection trusts the other box's host key (kept in
-`state/remote/known_hosts`); later ones check it. One box at a time: while
-`remote` is set, phones plugged into the borrowing box itself aren't used.
-iPhone Mirroring on the other box needs someone logged in to its screen.
-`BERTH_MOBILE_REMOTE=user@host|off` overrides the saved target.
+While a share switch is on, a LaunchAgent (`vn.berthmobile.share`) runs
+`berth-mobile share-serve`: it listens on this box's tailnet address only
+(port 7390), asks Tailscale who connects (`tailscale whois`) and, for a box
+that is let in, runs this box's own plugin (`berthd plugin-mcp mobile
+mobile`, so what was allowed here runs) with the connection as its stdio.
+On the borrowing box `berth-mobile mcp` is then that connection. Every phone
+action, lock, the Mirroring helper and the net proxy stay where the phones
+are. Turning the switch off removes the LaunchAgent; a connection the
+other side runs never relays onward (`BERTH_MOBILE_SHARED`), and a box
+never lists itself. The status of the borrowing box says whether the other
+box answers; the lending box's log is `state/share.log`. iPhone Mirroring
+on the lending box needs someone logged in to its screen.
 
 ## Commands
 
@@ -86,8 +80,7 @@ berth-mobile [mcp]        MCP server on stdio
 berth-mobile setup        fetch adb if needed, install UiAutomator2 on connected phones (log: state/setup.log)
 berth-mobile status       JSON for Shipyard: {ready, problem, adb, adbVersion, phones, settings}
 berth-mobile settings     JSON list of the switches
-berth-mobile remote user@host | --off    use another box's phones (see above)
-berth-mobile allow-remote '<key>'        on the box with the phones: let that key run the plugin
+berth-mobile share-serve  lend this box's phones (run by the LaunchAgent, see above)
 ```
 
 Environment: `BERTH_MOBILE_ADB` (adb to use), `BERTH_MOBILE_HOME`,

@@ -70,7 +70,30 @@ pub fn get(key: &str) -> bool {
     stored().get(key).and_then(Value::as_bool).unwrap_or(def)
 }
 
-/// `settings --json`: what Shipyard shows.
+/// Keys of the switches that are on (including the per-box ones of
+/// `share`, which aren't in SETTINGS).
+pub fn stored_true() -> Vec<String> {
+    stored()
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter(|(_, v)| v.as_bool() == Some(true))
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `settings`: what Shipyard shows, with a switch per tailnet box.
+pub fn list_full_json() -> Value {
+    let mut v = list_json();
+    if let Some(list) = v["settings"].as_array_mut() {
+        list.extend(crate::share::settings_items());
+    }
+    v
+}
+
+/// The plugin's own switches.
 pub fn list_json() -> Value {
     let list: Vec<Value> = SETTINGS
         .iter()
