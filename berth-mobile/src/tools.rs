@@ -188,9 +188,9 @@ pub fn definitions() -> Value {
         ),
         tool(
             "key",
-            "Press a button.",
+            "Press a button. UNLOCK (Android) unlocks the phone with the PIN the person saved in the plugin, when they allowed it; you never see the PIN.",
             obj(
-                json!({"device": device, "button": {"type": "string", "enum": BUTTONS}, "observe": observe}),
+                json!({"device": device, "button": {"type": "string", "enum": BUTTONS.iter().chain(&["UNLOCK"]).collect::<Vec<_>>()}, "observe": observe}),
                 &["button"]
             ),
             &rw
@@ -419,6 +419,15 @@ impl State {
 
     fn do_key(&mut self, id: &str, button: &str) -> Result<()> {
         self.fresh.remove(id);
+        if button.eq_ignore_ascii_case("UNLOCK") {
+            if is_mirror(id) || self.is_ios(id)? {
+                actionable!(
+                    "UNLOCK is for Android phones: ask the person to unlock the iPhone (never enter its passcode)"
+                );
+            }
+            self.device(id)?;
+            return crate::pin::unlock(id);
+        }
         if is_mirror(id) {
             return crate::mirroring::press_button(button);
         }
@@ -547,7 +556,14 @@ impl State {
             || body.len() < OCR_FALLBACK_MIN_LINES)
             && dev.locked()
         {
-            " (locked: ask the person to unlock the phone; \"Stay awake\" in Developer options keeps it on while charging)"
+            if crate::pin::enabled()
+                && crate::pin::state(id).as_deref() == Some("set")
+                && std::env::var_os(crate::share::SHARED_ENV).is_none()
+            {
+                " (locked: key UNLOCK unlocks it with the saved PIN)"
+            } else {
+                " (locked: ask the person to unlock the phone; \"Stay awake\" in Developer options keeps it on while charging)"
+            }
         } else {
             ""
         };

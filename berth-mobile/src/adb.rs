@@ -269,6 +269,41 @@ impl Device {
         })
     }
 
+    /// Runs a shell script fed on stdin, so what it types never shows on a
+    /// command line (ps) on this computer.
+    pub fn shell_stdin(&self, script: &str) -> Result<()> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(adb_path()?)
+            .arg("-s")
+            .arg(&self.serial)
+            .arg("shell")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(script.as_bytes())?;
+            stdin.write_all(b"exit\n")?;
+        }
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(Error::other(format!("adb shell failed ({status})")))
+                };
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::other("adb shell timed out"));
+            }
+            sleep_ms(20);
+        }
+    }
+
     pub fn getprop(&self, name: &str) -> String {
         self.shell(&["getprop", name])
             .map(|s| s.trim().to_string())

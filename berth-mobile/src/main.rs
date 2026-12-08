@@ -24,6 +24,7 @@ mod net;
 mod ocr;
 mod paths;
 mod pcap;
+mod pin;
 mod screen;
 mod screen_ios;
 mod settings;
@@ -45,6 +46,7 @@ fn main() {
             Some(other) => share::relay(&other),
             None => {
                 share::reconcile();
+                pin::reconcile();
                 serve()
             }
         },
@@ -53,6 +55,7 @@ fn main() {
         "status" => println!("{}", status()),
         "settings" => {
             share::reconcile();
+            pin::reconcile();
             println!("{}", settings::list_full_json())
         }
         "sign-wda" => {
@@ -80,7 +83,7 @@ fn main() {
                 .get(1)
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| paths::run_dir().join("mirroring.sock"));
-            helper::serve(&sock)
+            helper::serve(&sock, args.iter().any(|a| a == "--quiet"))
         }
         "version" | "--version" | "-V" => println!("berth-mobile {}", env!("CARGO_PKG_VERSION")),
         other => {
@@ -132,6 +135,7 @@ fn serve() {
 
 fn status() -> Value {
     share::reconcile();
+    pin::reconcile();
     // the phones are on another box
     if let Some(other) = share::using() {
         let problem: Vec<String> = share::check(&other).into_iter().collect();
@@ -217,6 +221,17 @@ fn status() -> Value {
     {
         problems.push(p.into());
     }
+    let ready: Vec<String> = phones
+        .iter()
+        .filter(|p| p["state"] == "device")
+        .filter_map(|p| p["serial"].as_str().map(String::from))
+        .collect();
+    for serial in pin::missing(&ready) {
+        problems.push(match pin::state(&serial).as_deref() {
+            Some(_) => format!("Mở khoá bằng PIN trên {serial} vừa không thành công nên đã dừng: bấm Set up… để nhập lại PIN"),
+            None => format!("Đã bật mở khoá bằng PIN nhưng chưa có PIN cho {serial}: bấm Set up… để nhập"),
+        });
+    }
     let sharing = share::sharing_with();
     if !sharing.is_empty() && !share::serving() {
         problems.push(format!(
@@ -250,6 +265,7 @@ fn setup() -> i32 {
         unsafe { std::env::set_var("LOG_FILE", &log_path) };
     }
     share::reconcile();
+    pin::reconcile();
     // the phones are on another box: its own setup prepares them
     if let Some(other) = share::using() {
         return match share::check(&other) {
@@ -334,6 +350,15 @@ fn setup() -> i32 {
                 util::log(&format!("setup: iPhone Mirroring: {e}"));
                 failed = true;
             }
+        }
+    }
+    // unlocking with the PIN: ask for the phones that have none
+    if pin::enabled() {
+        if !helper::available() {
+            util::log("setup: unlock: this plugin build ships no helper app to keep the PIN");
+            failed = true;
+        } else if !pin::ask_missing(&adb::ready_devices().unwrap_or_default()) {
+            failed = true;
         }
     }
     if failed { 1 } else { 0 }

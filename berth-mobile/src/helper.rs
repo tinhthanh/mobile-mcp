@@ -83,8 +83,14 @@ fn app() -> Result<PathBuf> {
     Ok(app)
 }
 
+/// One socket per helper build: after an update the plugin must not talk to
+/// the previous helper, still running until it idles out.
 fn sock() -> PathBuf {
-    crate::paths::run_dir().join("mirroring.sock")
+    let name = match BUNDLED_SHA256.filter(|s| s.len() >= 16) {
+        Some(sha) => format!("helper-{}.sock", &sha[..16]),
+        None => "mirroring.sock".to_string(),
+    };
+    crate::paths::run_dir().join(name)
 }
 
 /// Where the helper leaves a screenshot for the caller (who deletes it).
@@ -96,8 +102,9 @@ fn connect() -> Option<UnixStream> {
     UnixStream::connect(sock()).ok()
 }
 
-/// Starts the helper and waits for its socket.
-fn start() -> Result<UnixStream> {
+/// Starts the helper and waits for its socket. `quiet`: a request that isn't
+/// about iPhone Mirroring, so no permission window for it.
+fn start(quiet: bool) -> Result<UnixStream> {
     let app = app()?;
     crate::paths::ensure_private(&crate::paths::run_dir())?;
     let mut open = Command::new("/usr/bin/open");
@@ -107,6 +114,9 @@ fn start() -> Result<UnixStream> {
         .arg("--args")
         .arg("mirror-serve")
         .arg(sock());
+    if quiet {
+        open.arg("--quiet");
+    }
     run(open, Duration::from_secs(15), false)?;
     for _ in 0..40 {
         if let Some(s) = connect() {
@@ -121,11 +131,22 @@ fn start() -> Result<UnixStream> {
 
 /// Sends one request to the helper (starting it when needed).
 pub fn call(req: &Value) -> Result<Value> {
+    send(req, false)
+}
+
+/// A request that isn't about iPhone Mirroring (the PIN): starting the
+/// helper for it doesn't show the Mirroring permission window, and the person
+/// may take a while to type a PIN.
+pub fn call_quiet(req: &Value) -> Result<Value> {
+    send(req, true)
+}
+
+fn send(req: &Value, quiet: bool) -> Result<Value> {
     let stream = match connect() {
         Some(s) => s,
-        None => start()?,
+        None => start(quiet)?,
     };
-    stream.set_read_timeout(Some(Duration::from_secs(90)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(if quiet { 330 } else { 90 })))?;
     let mut w = stream.try_clone()?;
     w.write_all(format!("{req}\n").as_bytes())?;
     let mut line = String::new();
@@ -149,7 +170,7 @@ fn peer_uid(s: &UnixStream) -> Option<u32> {
 }
 
 /// `mirror-serve <socket>`: the helper app's main loop.
-pub fn serve(sock: &Path) -> ! {
+pub fn serve(sock: &Path, quiet: bool) -> ! {
     IN_HELPER.store(true, Ordering::Relaxed);
     let _ = SOCK.set(sock.to_path_buf());
     let log_file = crate::paths::state_dir().join("mirroring-helper.log");
@@ -182,7 +203,7 @@ pub fn serve(sock: &Path) -> ! {
         env!("CARGO_PKG_VERSION")
     ));
     // missing permissions: show the window that walks the person through them
-    if crate::mirroring::permission_problem().is_some() {
+    if !quiet && crate::mirroring::permission_problem().is_some() {
         permissions_window(false);
     }
 
@@ -215,6 +236,17 @@ pub fn serve(sock: &Path) -> ! {
         }
         let mut quit = false;
         let answer = match serde_json::from_str::<Value>(line.trim()) {
+            Ok(req)
+                if matches!(
+                    req["op"].as_str(),
+                    Some("pin-ask" | "pin-forget" | "unlock")
+                ) =>
+            {
+                match crate::pin::handle(&req) {
+                    Ok(v) => v,
+                    Err(e) => json!({"error": e.message, "actionable": e.actionable}),
+                }
+            }
             Ok(req) if req["op"] == "permissions" => {
                 permissions_window(true);
                 json!({"problem": crate::mirroring::permission_problem()})

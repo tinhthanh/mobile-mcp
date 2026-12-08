@@ -46,6 +46,20 @@ and replaces it on updates): `~/Library/Application Support/berth-mobile`
 - `net` (off, asks first): lets agents use `net` — set the phone's HTTP proxy
   to mitmproxy on this computer, or install PCAPdroid and capture one app.
 
+## Unlocking Android phones with the PIN
+
+Off by default (`unlock`). With it on, Set up… asks for the PIN of each
+Android phone that has none, in a dialog of the helper app ("Berth Mobile
+Mirroring.app", team-signed). The helper keeps it in the login keychain
+(service `vn.berthmobile.unlock`, account = serial; other programs reading it
+make macOS ask the person) and is the only one that reads it: `key UNLOCK`
+asks the helper, which wakes the phone, brings up the PIN pad and types the
+PIN through `adb shell`'s stdin (never a command line). Agents get "ok" or
+why not. One try per PIN: a phone still locked afterwards is marked failed
+(`state/unlock/<serial>`) until the person enters the PIN again. Turning the
+switch off forgets every PIN. A phone lent to another box is never unlocked
+for it.
+
 ## Several agents, one phone
 
 Every agent runs its own berth-mobile process. A tool call holds a per-phone
