@@ -9,8 +9,7 @@
 //!   berth-mobile sign-mirroring-helper <binary> <out.zip>  wrap a build in the
 //!                               iPhone Mirroring helper app, signed, for a plugin build
 //!   berth-mobile mirror-serve <socket>  the helper app's server (started by `open`)
-//!   berth-mobile remote user@host | --off  use the phones of another box (over ssh)
-//!   berth-mobile allow-remote '<key>'  on the box with the phones: let that key in
+//!   berth-mobile share-serve    lend this box's phones to other tailnet boxes (LaunchAgent)
 //!   berth-mobile version
 
 mod adb;
@@ -25,10 +24,10 @@ mod net;
 mod ocr;
 mod paths;
 mod pcap;
-mod remote;
 mod screen;
 mod screen_ios;
 mod settings;
+mod share;
 mod shot;
 mod signing;
 mod tools;
@@ -42,28 +41,20 @@ use serde_json::{Value, json};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).unwrap_or("mcp") {
-        "mcp" | "--stdio" => match remote::target() {
-            Some(t) => remote::exec_mcp(&t),
-            None => serve(),
-        },
-        "remote" | "allow-remote" => {
-            let Some(arg) = args.get(1) else {
-                eprintln!("usage: berth-mobile remote user@host | --off, or allow-remote '<key>'");
-                std::process::exit(2);
-            };
-            let r = if args[0] == "remote" {
-                remote::setup(arg)
-            } else {
-                remote::allow(&args[1..].join(" "))
-            };
-            if let Err(e) = r {
-                eprintln!("{}: {e}", args[0]);
-                std::process::exit(1);
+        "mcp" | "--stdio" => match share::using() {
+            Some(other) => share::relay(&other),
+            None => {
+                share::reconcile();
+                serve()
             }
-        }
+        },
+        "share-serve" => share::serve(),
         "setup" => std::process::exit(setup()),
         "status" => println!("{}", status()),
-        "settings" => println!("{}", settings::list_json()),
+        "settings" => {
+            share::reconcile();
+            println!("{}", settings::list_full_json())
+        }
         "sign-wda" => {
             let Some(out) = args.get(1) else {
                 eprintln!("usage: berth-mobile sign-wda <out.zip>");
@@ -139,29 +130,17 @@ fn serve() {
     tools::shutdown(&state);
 }
 
-/// `status` of a box that uses another box's phones: whether that box answers.
-fn remote_status(target: &str) -> Value {
-    let (version, problem) = match remote::check(target) {
-        Ok(v) => (Some(v), vec![]),
-        Err(e) => (
-            None,
-            vec![format!(
-                "Không kết nối được tới box {target} (nơi cắm điện thoại): {e}. Kiểm tra box đó đang bật, có plugin mobile và đã chạy berth-mobile allow-remote"
-            )],
-        ),
-    };
-    json!({
-        "ready": problem.is_empty(),
-        "problem": problem,
-        "remote": target,
-        "remoteVersion": version,
-        "settings": settings::list_json()["settings"],
-    })
-}
-
 fn status() -> Value {
-    if let Some(t) = remote::target() {
-        return remote_status(&t);
+    share::reconcile();
+    // the phones are on another box
+    if let Some(other) = share::using() {
+        let problem: Vec<String> = share::check(&other).into_iter().collect();
+        return json!({
+            "ready": problem.is_empty(),
+            "problem": problem,
+            "phonesOf": other,
+            "settings": settings::list_json()["settings"],
+        });
     }
     let adb = adb::find_adb(false);
     let version = adb.as_deref().and_then(adb::adb_version);
@@ -238,8 +217,16 @@ fn status() -> Value {
     {
         problems.push(p.into());
     }
+    let sharing = share::sharing_with();
+    if !sharing.is_empty() && !share::serving() {
+        problems.push(format!(
+            "Đang bật chia sẻ điện thoại cho {} nhưng máy này chưa mở được cổng chia sẻ trên tailnet (xem state/share.log)",
+            sharing.join(", ")
+        ));
+    }
     json!({
         "ready": problems.is_empty(),
+        "sharingWith": sharing,
         "iphonesOnUsb": on_usb,
         "problem": problems,
         "adb": adb.map(|p| p.display().to_string()),
@@ -262,17 +249,16 @@ fn setup() -> i32 {
     if std::env::var_os("LOG_FILE").is_none() {
         unsafe { std::env::set_var("LOG_FILE", &log_path) };
     }
+    share::reconcile();
     // the phones are on another box: its own setup prepares them
-    if let Some(t) = remote::target() {
-        return match remote::check(&t) {
-            Ok(v) => {
-                util::log(&format!(
-                    "setup: using the phones of {t} (berth-mobile {v})"
-                ));
+    if let Some(other) = share::using() {
+        return match share::check(&other) {
+            None => {
+                util::log(&format!("setup: using the phones of {other}"));
                 0
             }
-            Err(e) => {
-                util::log(&format!("setup: {t} doesn't answer: {e}"));
+            Some(p) => {
+                util::log(&format!("setup: {p}"));
                 1
             }
         };
