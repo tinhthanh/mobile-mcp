@@ -519,8 +519,19 @@ impl State {
     fn capture_screen(&mut self, id: &str, force_ocr: bool) -> Result<String> {
         if is_mirror(id) {
             let _ = force_ocr; // always OCR: the mirror is a picture
-            let mut out = vec!["app=iPhone Mirroring (ocr)".to_string()];
-            out.extend(crate::mirroring::screen_lines()?);
+            let lines = crate::mirroring::screen_lines()?;
+            let note = match mirror_state(&lines) {
+                MirrorState::Ready => "",
+                MirrorState::InUse => {
+                    " (not connected: the iPhone is in use; the next action taps Connect, else ask the person to lock the iPhone)"
+                }
+                MirrorState::Paused => " (not connected: the next action resumes it)",
+                MirrorState::MacLogin => {
+                    " (locked: iPhone Mirroring wants the Mac login password; ask the person to type it, never type it yourself)"
+                }
+            };
+            let mut out = vec![format!("app=iPhone Mirroring (ocr){note}")];
+            out.extend(lines);
             let screen = out.join("\n");
             self.fresh
                 .insert(id.to_string(), (Instant::now(), screen.clone()));
@@ -923,6 +934,45 @@ impl State {
             .join("\n"))
     }
 
+    /// Before acting through iPhone Mirroring: bring the mirror back when it
+    /// shows a Connect / Resume button, and say plainly when only the person
+    /// can (the iPhone in use, the Mac password).
+    fn mirror_ready(&mut self, id: &str) -> Result<()> {
+        for attempt in 0..2 {
+            let screen = self.capture_screen(id, false)?;
+            let lines: Vec<String> = screen.lines().skip(1).map(String::from).collect();
+            let state = mirror_state(&lines);
+            match state {
+                MirrorState::Ready => return Ok(()),
+                MirrorState::MacLogin => actionable!(
+                    "iPhone Mirroring is locked and wants the Mac login password: ask the person to type it in the iPhone Mirroring window (never type it yourself). To stop it asking, they can pick \"Authenticate Automatically\" in iPhone Mirroring → Settings"
+                ),
+                _ if attempt == 1 => match state {
+                    MirrorState::InUse => actionable!(
+                        "iPhone Mirroring can't connect while the iPhone is in use: ask the person to lock the iPhone (press its side button), then call again"
+                    ),
+                    _ => {
+                        actionable!("iPhone Mirroring isn't connected. Current screen:\n{screen}\n")
+                    }
+                },
+                _ => {
+                    let button = mirror_button(&state)
+                        .iter()
+                        .find_map(|b| find_text(id, &screen, b));
+                    let Some(b) = button else {
+                        actionable!(
+                            "iPhone Mirroring isn't connected. Current screen:\n{screen}\n"
+                        );
+                    };
+                    log(&format!("iPhone Mirroring: {state:?}, tapping {}", b.line));
+                    self.do_tap(id, b.x, b.y, "tap")?;
+                    sleep_ms(4000);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn run(&mut self, name: &str, args: &Value) -> Result<Output> {
         let a = Args(args);
         if name == "devices" {
@@ -930,6 +980,9 @@ impl State {
         }
         let id = self.resolve(a.str("device"))?;
         let _guard = crate::lock::lock_device(&id)?;
+        if is_mirror(&id) && matches!(name, "tap" | "type" | "swipe" | "key" | "app" | "steps") {
+            self.mirror_ready(&id)?;
+        }
         let text = match name {
             "screen" => {
                 if a.flag("image") {
@@ -1029,6 +1082,51 @@ impl State {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum MirrorState {
+    Ready,
+    /// "iPhone Mirroring ended due to iPhone use. Lock your iPhone to connect."
+    InUse,
+    /// "Connection Paused" / "Try Again" and the like
+    Paused,
+    /// "iPhone Mirroring Is Locked. Enter the Mac login…"
+    MacLogin,
+}
+
+/// What the iPhone Mirroring window shows instead of the iPhone, if anything.
+fn mirror_state(lines: &[String]) -> MirrorState {
+    if lines.len() > 12 {
+        return MirrorState::Ready;
+    }
+    let text: String = lines
+        .iter()
+        .map(|l| {
+            l.rsplit_once('|')
+                .map_or(l.as_str(), |(t, _)| t)
+                .to_lowercase()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.contains("mirroring is locked") || text.contains("enter the mac login") {
+        MirrorState::MacLogin
+    } else if text.contains("iphone in use") || text.contains("lock your iphone to connect") {
+        MirrorState::InUse
+    } else if text.contains("connection paused") || text.contains("try again") {
+        MirrorState::Paused
+    } else {
+        MirrorState::Ready
+    }
+}
+
+/// The button that brings the mirror back, by state.
+fn mirror_button(state: &MirrorState) -> &'static [&'static str] {
+    match state {
+        MirrorState::InUse => &["Connect"],
+        MirrorState::Paused => &["Resume", "Try Again", "Connect"],
+        _ => &[],
+    }
+}
+
 /// tools/call: the MCP result object.
 pub fn call(state: &Shared, name: &str, args: &Value) -> Value {
     log(&format!("Invoking {name} with args: {args}"));
@@ -1048,5 +1146,28 @@ pub fn call(state: &Shared, name: &str, args: &Value) -> Value {
             log(&format!("Tool '{name}' failed: {}", e.message));
             json!({"content": [{"type": "text", "text": format!("Error: {}", e.message)}], "isError": true})
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(s: &str) -> Vec<String> {
+        s.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn tells_mirroring_states_apart() {
+        let in_use = lines(
+            "*iPhone in Use|147,320\n*iPhone Mirroring ended due to|146,353\n*iPhone use.|146,371\n*Lock your iPhone to connect.|147,408\n*Connect|147,454",
+        );
+        assert_eq!(mirror_state(&in_use), MirrorState::InUse);
+        let login = lines(
+            "*iPhone Mirroring Is Locked|147,331\n*Enter the Mac login for \"X|147,361\n*Y\" to continue.|147,379\n*Enter password|146,424",
+        );
+        assert_eq!(mirror_state(&login), MirrorState::MacLogin);
+        let home = lines("*Cài đặt|56,171\n*Gợi ý|31,210");
+        assert_eq!(mirror_state(&home), MirrorState::Ready);
     }
 }
