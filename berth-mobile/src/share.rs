@@ -146,8 +146,8 @@ pub fn settings_items() -> Vec<Value> {
         if p.online || on {
             items.push(json!({
                 "key": key,
-                "label": format!("Cho box {} dùng điện thoại cắm ở máy này", p.name),
-                "description": format!("Agent trên {} điều khiển được điện thoại và iPhone cắm vào {} (qua tailnet, chỉ box này). Tắt là thu hồi ngay.", p.name, net.me),
+                "label": format!("Cho {} mượn điện thoại", p.name),
+                "description": format!("Agent trên {} dùng được điện thoại cắm ở {} qua tailnet. Tắt là thu hồi ngay.", p.name, net.me),
                 "value": on,
                 "warning": "Agent của box kia thấy và thao tác được mọi thứ trên điện thoại cắm ở máy này, như agent tại chỗ.",
             }));
@@ -172,8 +172,8 @@ pub fn settings_items() -> Vec<Value> {
         if answer.as_ref().is_ok_and(|v| v["ok"] == true) || on {
             items.push(json!({
                 "key": key,
-                "label": format!("Dùng điện thoại cắm ở box {name}"),
-                "description": format!("Agent trên máy này dùng điện thoại và iPhone cắm vào {name} thay cho điện thoại cắm ở đây. Bật một box thôi."),
+                "label": format!("Mượn điện thoại của {name}"),
+                "description": format!("Agent trên máy này dùng điện thoại cắm ở {name} thay cho điện thoại cắm ở đây. Chỉ bật một box."),
                 "value": on,
             }));
         }

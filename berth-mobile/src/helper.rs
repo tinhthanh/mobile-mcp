@@ -242,7 +242,7 @@ pub fn serve(sock: &Path, quiet: bool) -> ! {
             Ok(req)
                 if matches!(
                     req["op"].as_str(),
-                    Some("pin-ask" | "pin-forget" | "unlock")
+                    Some("pin-window" | "pin-forget" | "unlock")
                 ) =>
             {
                 match crate::pin::handle(&req) {
@@ -296,6 +296,11 @@ pub fn permissions_problem() -> Option<&'static str> {
     (s.trim() != "1 1").then_some(
         "Chế độ iPhone Mirroring cần quyền Accessibility và Screen Recording cho app \u{201c}Berth Mobile Mirroring\u{201d}: bấm Set up… rồi làm theo cửa sổ hiện ra",
     )
+}
+
+/// Whether the helper last found both permissions granted (no window then).
+pub fn permissions_ok() -> bool {
+    std::fs::read_to_string(permissions_file()).is_ok_and(|s| s.trim() == "1 1")
 }
 
 /// For `setup`: has the helper show its permission window.
@@ -382,26 +387,31 @@ pub fn make(binary: &Path, out: &Path) -> Result<()> {
     let macos = app.join("Contents/MacOS");
     std::fs::create_dir_all(&macos)?;
     std::fs::copy(binary, macos.join("berth-mobile"))?;
-    // the permission window, for both kinds of Mac
-    let src = work.join("permissions.swift");
-    std::fs::write(&src, PERMISSIONS_SWIFT)?;
-    let mut slices = Vec::new();
-    for arch in ["arm64", "x86_64"] {
-        let out = work.join(format!("permissions-{arch}"));
-        let mut c = Command::new("/usr/bin/xcrun");
-        c.args(["swiftc", "-O", "-target", &format!("{arch}-apple-macos13")])
-            .arg(&src)
-            .arg("-o")
-            .arg(&out);
-        run(c, Duration::from_secs(300), false)?;
-        slices.push(out);
+    // the permission and PIN windows, for both kinds of Mac
+    for (name, swift) in [
+        (PERMISSIONS, PERMISSIONS_SWIFT),
+        (crate::pin::WINDOW, crate::pin::WINDOW_SWIFT),
+    ] {
+        let src = work.join(format!("{name}.swift"));
+        std::fs::write(&src, swift)?;
+        let mut slices = Vec::new();
+        for arch in ["arm64", "x86_64"] {
+            let out = work.join(format!("{name}-{arch}"));
+            let mut c = Command::new("/usr/bin/xcrun");
+            c.args(["swiftc", "-O", "-target", &format!("{arch}-apple-macos13")])
+                .arg(&src)
+                .arg("-o")
+                .arg(&out);
+            run(c, Duration::from_secs(300), false)?;
+            slices.push(out);
+        }
+        let mut lipo = Command::new("/usr/bin/lipo");
+        lipo.arg("-create")
+            .args(&slices)
+            .arg("-output")
+            .arg(macos.join(name));
+        run(lipo, Duration::from_secs(60), false)?;
     }
-    let mut lipo = Command::new("/usr/bin/lipo");
-    lipo.arg("-create")
-        .args(&slices)
-        .arg("-output")
-        .arg(macos.join(PERMISSIONS));
-    run(lipo, Duration::from_secs(60), false)?;
     std::fs::write(
         app.join("Contents/Info.plist"),
         format!(

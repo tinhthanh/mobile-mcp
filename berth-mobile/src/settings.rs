@@ -18,47 +18,48 @@ pub const AUTO_WDA: &str = "auto-wda";
 pub const MIRRORING: &str = "ios-mirroring";
 pub const UNLOCK: &str = "unlock";
 
+// risky ones first; the two auto-installs are rarely changed
 pub const SETTINGS: [Setting; 5] = [
     Setting {
-        key: AUTO_UIA2,
-        label: "Tự cài UiAutomator2 lên điện thoại",
-        description: "Cài APK chính thức của Appium (đã ghim SHA-256) khi gặp điện thoại chưa có: đọc màn hình nhanh hơn và gõ được tiếng Việt.",
-        default: true,
-        warning: None,
+        key: MIRRORING,
+        label: "iPhone qua iPhone Mirroring",
+        description: "Agent điều khiển iPhone qua cửa sổ iPhone Mirroring trên Mac (đọc bằng OCR), khi không dùng được cáp.",
+        default: false,
+        warning: Some(
+            "Khi agent thao tác, nó dùng chuột và bàn phím thật của Mac (trả con trỏ về chỗ cũ): đừng dùng Mac cùng lúc. Agent thấy mọi thứ trên iPhone. Lần đầu, macOS hỏi quyền Accessibility và Screen Recording cho “Berth Mobile Mirroring”.",
+        ),
     },
     Setting {
-        key: AUTO_WDA,
-        label: "Tự cài WebDriverAgent lên iPhone",
-        description: "Ký lại WebDriverAgent chính thức của Appium (đã ghim SHA-256) bằng chứng chỉ Apple Development của anh và cài lên iPhone có trong provisioning profile. Chỉ nghe trên loopback của iPhone, tự tắt khi không dùng.",
-        default: true,
-        warning: None,
+        key: UNLOCK,
+        label: "Mở khoá Android bằng PIN",
+        description: "Bật lên là hiện cửa sổ lưu PIN từng điện thoại (vào Keychain). Agent chỉ ra lệnh key UNLOCK, không thấy PIN.",
+        default: false,
+        warning: Some(
+            "Agent nào dùng plugin trên máy này cũng mở khoá được điện thoại rồi thấy và thao tác mọi thứ trong đó. Chỉ bật cho điện thoại dùng để test. Máy mượn qua tailnet không được mở khoá.",
+        ),
     },
     Setting {
         key: NET,
-        label: "Cho agent bắt lưu lượng mạng (net)",
-        description: "Agent được đặt proxy HTTP của điện thoại qua mitmproxy trên máy này, hoặc cài PCAPdroid để ghi kết nối của một app.",
+        label: "Bắt lưu lượng mạng (net)",
+        description: "Agent đặt proxy HTTP của điện thoại Android qua mitmproxy, hoặc cài PCAPdroid để ghi kết nối của một app.",
         default: false,
         warning: Some(
             "Agent sẽ thấy địa chỉ, header và nội dung request của các app trên điện thoại (header bí mật được che), và có thể cài PCAPdroid. Chỉ bật trên máy test.",
         ),
     },
     Setting {
-        key: MIRRORING,
-        label: "Dự phòng iPhone qua iPhone Mirroring",
-        description: "Agent điều khiển iPhone qua cửa sổ iPhone Mirroring trên Mac (đọc bằng OCR), cho iPhone không có trong provisioning profile hoặc không cắm cáp. Lần đầu dùng, macOS hỏi quyền Accessibility và Screen Recording cho app “Berth Mobile Mirroring” đi kèm plugin: cấp một lần, giữ qua các bản cập nhật.",
-        default: false,
-        warning: Some(
-            "Khi agent thao tác, nó điều khiển chuột và bàn phím thật của Mac (trả con trỏ về chỗ cũ sau mỗi thao tác): đừng dùng Mac cùng lúc. Agent thấy mọi thứ trên màn hình iPhone.",
-        ),
+        key: AUTO_UIA2,
+        label: "Tự cài UiAutomator2 (Android)",
+        description: "APK chính thức của Appium, đã ghim SHA-256: đọc màn hình nhanh hơn, gõ được tiếng Việt.",
+        default: true,
+        warning: None,
     },
     Setting {
-        key: UNLOCK,
-        label: "Cho agent mở khoá điện thoại Android bằng PIN",
-        description: "Bấm Set up… để nhập PIN của từng điện thoại vào cửa sổ của plugin; PIN nằm trong Keychain của Mac. Agent chỉ ra lệnh key UNLOCK, không thấy PIN. Mỗi PIN chỉ được thử một lần: sai thì dừng chờ anh nhập lại. Tắt công tắc thì quên hết PIN.",
-        default: false,
-        warning: Some(
-            "Agent nào dùng plugin trên máy này cũng mở khoá được điện thoại rồi thấy và thao tác mọi thứ trong đó. Chỉ bật cho điện thoại dùng để test. Máy khác mượn điện thoại qua tailnet thì không được mở khoá.",
-        ),
+        key: AUTO_WDA,
+        label: "Tự cài WebDriverAgent (iPhone)",
+        description: "Bản chính thức của Appium, ký bằng chứng chỉ Apple Development của anh; chỉ nghe trên iPhone, tự tắt khi không dùng.",
+        default: true,
+        warning: None,
     },
 ];
 

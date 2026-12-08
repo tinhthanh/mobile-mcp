@@ -109,12 +109,12 @@ cat > "$OUT/berth-plugin.json" <<EOF
     "status": ["status"],
     "ready": "ready",
     "problem": "problem",
-    "label": "Tải adb (platform-tools 37.0.1) và cài UiAutomator2 lên điện thoại đang cắm"
+    "label": "Thiết lập: adb, UiAutomator2, WebDriverAgent, quyền iPhone Mirroring, PIN mở khoá"
   },
   "settings": {
     "server": "mobile",
     "list": ["settings"],
-    "label": "Điện thoại Android"
+    "label": "Điện thoại & iPhone"
   }
 }
 EOF

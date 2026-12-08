@@ -48,9 +48,12 @@ and replaces it on updates): `~/Library/Application Support/berth-mobile`
 
 ## Unlocking Android phones with the PIN
 
-Off by default (`unlock`). With it on, Set up… asks for the PIN of each
-Android phone that has none, in a dialog of the helper app ("Berth Mobile
-Mirroring.app", team-signed). The helper keeps it in the login keychain
+Off by default (`unlock`). Turning it on (or Set up…, or plugging in a phone
+without a PIN while it is on) opens the PIN window of the helper app ("Berth
+Mobile Mirroring.app", team-signed; `native/pin.swift`): a row per Android
+phone with its state, a PIN field and "Thử mở khoá" (locks the screen, then
+unlocks it with the saved PIN). The PIN goes down a pipe to the helper, which
+keeps it in the login keychain
 (service `vn.berthmobile.unlock`, account = serial; other programs reading it
 make macOS ask the person) and is the only one that reads it: `key UNLOCK`
 asks the helper, which wakes the phone, brings up the PIN pad and types the
