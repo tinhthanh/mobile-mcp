@@ -50,6 +50,35 @@ never interleave. The UiAutomator2 server is shared: a process reuses the
 session that is there, and stops the server (idle 5 min, or on exit) only when
 no other live process used it in the last 5 minutes (`run/<serial>/uia2.<pid>`).
 
+## Phones on another box
+
+A box can use the phones plugged into another box (both with the mobile
+plugin, reachable over ssh, e.g. in the same tailnet). On the box that
+borrows, `berth-mobile mcp` then becomes `ssh` to the other box, whose key
+may only run that box's own plugin (`berthd plugin-mcp mobile mobile`,
+forced in `authorized_keys` with `restrict`: no shell, no forwarding). So
+adb, WebDriverAgent, iPhone Mirroring, `net` and the per-phone locks all
+run where the phones are, and agents of both boxes share them safely.
+
+```
+# on the box that borrows (e.g. mac-m4)
+~/.berth/plugins/mobile/bin/berth-mobile remote thanhhuynh@mac-m4-02
+#   makes state/remote/id_ed25519 once and prints the allow-remote line
+
+# on the box with the phones (e.g. mac-m4-02), Remote Login on
+~/.berth/plugins/mobile/bin/berth-mobile allow-remote 'ssh-ed25519 AAAA… berth-mobile@mac-m4'
+
+# back on the borrowing box
+~/.berth/plugins/mobile/bin/berth-mobile status   # {"ready":true,"remote":…,"remoteVersion":…}
+~/.berth/plugins/mobile/bin/berth-mobile remote --off   # use its own phones again
+```
+
+The first connection trusts the other box's host key (kept in
+`state/remote/known_hosts`); later ones check it. One box at a time: while
+`remote` is set, phones plugged into the borrowing box itself aren't used.
+iPhone Mirroring on the other box needs someone logged in to its screen.
+`BERTH_MOBILE_REMOTE=user@host|off` overrides the saved target.
+
 ## Commands
 
 ```
@@ -57,6 +86,8 @@ berth-mobile [mcp]        MCP server on stdio
 berth-mobile setup        fetch adb if needed, install UiAutomator2 on connected phones (log: state/setup.log)
 berth-mobile status       JSON for Shipyard: {ready, problem, adb, adbVersion, phones, settings}
 berth-mobile settings     JSON list of the switches
+berth-mobile remote user@host | --off    use another box's phones (see above)
+berth-mobile allow-remote '<key>'        on the box with the phones: let that key run the plugin
 ```
 
 Environment: `BERTH_MOBILE_ADB` (adb to use), `BERTH_MOBILE_HOME`,
