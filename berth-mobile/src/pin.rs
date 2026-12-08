@@ -334,21 +334,42 @@ fn helper_unlock(serial: &str) -> Result<()> {
     )
 }
 
-/// A PIN the person types into a dialog with hidden input, or None.
+/// A PIN the person types into a dialog with hidden input, or None when
+/// they cancel. A PIN the phone can't be sent as is asks again, saying why.
 fn dialog(serial: &str, model: &str) -> Option<String> {
-    let text = format!(
-        "Nhập mã PIN mở khoá của điện thoại {model} ({serial}).\n\nPIN được lưu trong Keychain của Mac này. Agent chỉ ra lệnh mở khoá (key UNLOCK) chứ không thấy PIN; plugin thử PIN một lần, sai thì dừng chờ anh nhập lại."
-    );
-    let script = format!(
-        "display dialog \"{}\" default answer \"\" with hidden answer with title \"Berth Mobile\" buttons {{\"Huỷ\", \"Lưu\"}} default button \"Lưu\" cancel button \"Huỷ\" with icon note\ntext returned of result",
-        text.replace('\\', "\\\\").replace('"', "\\\"")
-    );
-    let mut cmd = Command::new("/usr/bin/osascript");
-    cmd.arg("-e").arg(script);
-    let out = run(cmd, Duration::from_secs(300), true).ok()?;
-    let pin = String::from_utf8(out).ok()?;
-    let pin = pin.trim_end_matches('\n');
-    valid(pin).then(|| pin.to_string())
+    let mut note = String::new();
+    for _ in 0..3 {
+        let text = format!(
+            "{note}Nhập mã PIN mở khoá của điện thoại {model} ({serial}).\n\nPIN được lưu trong Keychain của Mac này. Agent chỉ ra lệnh mở khoá (key UNLOCK) chứ không thấy PIN; plugin thử PIN một lần, sai thì dừng chờ anh nhập lại."
+        );
+        let script = format!(
+            "display dialog \"{}\" default answer \"\" with hidden answer with title \"Berth Mobile\" buttons {{\"Huỷ\", \"Lưu\"}} default button \"Lưu\" cancel button \"Huỷ\" with icon note\ntext returned of result",
+            text.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        let mut cmd = Command::new("/usr/bin/osascript");
+        cmd.arg("-e").arg(script);
+        let out = match run(cmd, Duration::from_secs(300), false) {
+            Ok(out) => out,
+            Err(e) => {
+                // -128: Huỷ; anything else is worth a line in the log
+                if !e.message.contains("-128") {
+                    log(&format!("unlock: PIN dialog failed: {}", e.message));
+                } else {
+                    log("unlock: PIN dialog cancelled");
+                }
+                return None;
+            }
+        };
+        let typed = String::from_utf8_lossy(&out);
+        let pin = typed.trim_end_matches(['\n', '\r']);
+        if valid(pin) {
+            return Some(pin.to_string());
+        }
+        log("unlock: the PIN typed isn't 4 to 16 letters or digits; asking again");
+        note = "PIN vừa nhập không hợp lệ: cần 4–16 chữ số hoặc chữ cái, không dấu cách.\n\n"
+            .to_string();
+    }
+    None
 }
 
 /// What `input text` can type as is: 4 to 16 letters or digits.
