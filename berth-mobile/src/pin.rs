@@ -1,7 +1,7 @@
 //! Unlocking an Android phone with its PIN (`key UNLOCK`), when the person
 //! turned on the `unlock` switch and typed the PIN in the plugin's window.
 //!
-//! The PIN never reaches an agent: the person types it into a dialog the
+//! The PIN never reaches an agent: the person types it into a window the
 //! helper app shows ("Berth Mobile Mirroring.app", signed with the team's
 //! certificate), the helper keeps it in the login keychain (an item only that
 //! app reads without macOS asking the person) and types it on the phone

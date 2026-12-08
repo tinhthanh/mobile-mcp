@@ -55,16 +55,6 @@ unsafe extern "C" {
     fn CFRelease(cf: Ref);
     fn CFStringCreateWithCString(alloc: Ref, s: *const std::ffi::c_char, encoding: u32) -> Ref;
     static kCFBooleanTrue: Ref;
-    static kCFTypeDictionaryKeyCallBacks: c_void;
-    static kCFTypeDictionaryValueCallBacks: c_void;
-    fn CFDictionaryCreate(
-        allocator: Ref,
-        keys: *const Ref,
-        values: *const Ref,
-        count: isize,
-        key_callbacks: *const c_void,
-        value_callbacks: *const c_void,
-    ) -> Ref;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -87,7 +77,6 @@ unsafe extern "C" {
     fn CGEventPost(tap: u32, event: MutRef);
     fn CGWarpMouseCursorPosition(to: CGPoint) -> i32;
     fn CGPreflightScreenCaptureAccess() -> bool;
-    fn CGRequestScreenCaptureAccess() -> bool;
     fn CGEventCreateScrollWheelEvent2(
         source: MutRef,
         units: u32,
@@ -115,9 +104,7 @@ unsafe extern "C" {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
-    static kAXTrustedCheckOptionPrompt: Ref;
     fn AXIsProcessTrusted() -> bool;
-    fn AXIsProcessTrustedWithOptions(options: Ref) -> bool;
 }
 
 const HID_TAP: u32 = 0; // kCGHIDEventTap
@@ -297,33 +284,6 @@ pub fn permission_problem() -> Option<String> {
 /// Whether this process has both permissions iPhone Mirroring needs.
 fn permitted() -> bool {
     unsafe { AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() }
-}
-
-/// Has macOS show its own permission prompts (once per process): they name
-/// this app and add it to the lists in System Settings.
-pub fn ask_permissions() {
-    static ASKED: std::sync::Once = std::sync::Once::new();
-    ASKED.call_once(|| unsafe {
-        if !AXIsProcessTrusted() {
-            let keys = [kAXTrustedCheckOptionPrompt];
-            let values = [kCFBooleanTrue];
-            let opts = CFDictionaryCreate(
-                std::ptr::null(),
-                keys.as_ptr(),
-                values.as_ptr(),
-                1,
-                &raw const kCFTypeDictionaryKeyCallBacks,
-                &raw const kCFTypeDictionaryValueCallBacks,
-            );
-            AXIsProcessTrustedWithOptions(opts);
-            if !opts.is_null() {
-                CFRelease(opts);
-            }
-        }
-        if !CGPreflightScreenCaptureAccess() {
-            CGRequestScreenCaptureAccess();
-        }
-    });
 }
 
 /// Whether the switch is on (the device is then listed, usable or not).
@@ -822,11 +782,15 @@ fn local_launch(name: &str) -> Result<()> {
         }
         sleep_ms(300);
     }
-    // Spotlight can come back holding the last query: select it, delete it
+    // Spotlight can come back holding the last query and ⌘A doesn't always
+    // select it: select, then delete key by key
     with_pointer(|src| {
         post_key(src, 0, FLAG_COMMAND);
         sleep_ms(80);
-        post_key(src, 51, 0);
+        for _ in 0..30 {
+            post_key(src, 51, 0);
+            sleep_ms(15);
+        }
     });
     sleep_ms(200);
     local_type_text(name)?;

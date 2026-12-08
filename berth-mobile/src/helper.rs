@@ -34,7 +34,7 @@ const IDLE_SECS: u64 = 15 * 60;
 const BUNDLED_SHA256: Option<&str> = option_env!("BERTH_MOBILE_MIRROR_SHA256");
 
 static IN_HELPER: AtomicBool = AtomicBool::new(false);
-/// A request is being handled (a PIN dialog may be open for minutes).
+/// A request is being handled.
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// The helper's socket, removed when it quits.
 static SOCK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -137,8 +137,7 @@ pub fn call(req: &Value) -> Result<Value> {
 }
 
 /// A request that isn't about iPhone Mirroring (the PIN): starting the
-/// helper for it doesn't show the Mirroring permission window, and the person
-/// may take a while to type a PIN.
+/// helper for it doesn't show the Mirroring permission window.
 pub fn call_quiet(req: &Value) -> Result<Value> {
     send(req, true)
 }
@@ -148,7 +147,7 @@ fn send(req: &Value, quiet: bool) -> Result<Value> {
         Some(s) => s,
         None => start(quiet)?,
     };
-    stream.set_read_timeout(Some(Duration::from_secs(if quiet { 330 } else { 90 })))?;
+    stream.set_read_timeout(Some(Duration::from_secs(90)))?;
     let mut w = stream.try_clone()?;
     w.write_all(format!("{req}\n").as_bytes())?;
     let mut line = String::new();
@@ -341,8 +340,7 @@ fn permissions_window(force: bool) {
     }
     let _ = std::fs::write(&shown, b"");
     let Some((program, app)) = window_program() else {
-        // an older helper without the window: macOS's own prompts
-        crate::mirroring::ask_permissions();
+        // not running from the app bundle
         return;
     };
     match Command::new(program).arg(app).spawn() {
@@ -351,7 +349,7 @@ fn permissions_window(force: bool) {
             log("iPhone Mirroring helper: showing the permission window");
             // both granted (it exits 0): a grant made just now isn't visible
             // to this process (Screen Recording), so quit and let the next
-            // call start anew; not while a request (a PIN dialog) is open
+            // call start anew; not while a request is being handled
             std::thread::spawn(move || {
                 if child.wait().is_ok_and(|s| s.success())
                     && crate::mirroring::permission_problem().is_some()
