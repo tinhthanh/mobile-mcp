@@ -59,9 +59,12 @@ minutes for them and then says the phone is busy.
 
 ## Android
 
-- `app=… (locked…)`: the phone sleeps or shows its lock screen. Ask the
-  person to unlock it (never enter a PIN). "Stay awake" in Developer options
-  keeps it on while charging: suggest it, don't change it yourself.
+- `app=… (locked: key UNLOCK …)`: the person saved the phone's PIN in the
+  plugin: `key {button:"UNLOCK"}` unlocks it (you never see the PIN). It tries
+  once; if it fails, stop and ask the person.
+- `app=… (locked: ask the person…)`: ask the person to unlock it. Never type a
+  PIN or password yourself. "Stay awake" in Developer options keeps it on
+  while charging: suggest it, don't change it yourself.
 
 ### Through iPhone Mirroring (device `mirroring`)
 

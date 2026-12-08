@@ -16,8 +16,9 @@ pub const NET: &str = "net";
 pub const AUTO_UIA2: &str = "auto-uia2";
 pub const AUTO_WDA: &str = "auto-wda";
 pub const MIRRORING: &str = "ios-mirroring";
+pub const UNLOCK: &str = "unlock";
 
-pub const SETTINGS: [Setting; 4] = [
+pub const SETTINGS: [Setting; 5] = [
     Setting {
         key: AUTO_UIA2,
         label: "Tự cài UiAutomator2 lên điện thoại",
@@ -48,6 +49,15 @@ pub const SETTINGS: [Setting; 4] = [
         default: false,
         warning: Some(
             "Khi agent thao tác, nó điều khiển chuột và bàn phím thật của Mac (trả con trỏ về chỗ cũ sau mỗi thao tác): đừng dùng Mac cùng lúc. Agent thấy mọi thứ trên màn hình iPhone.",
+        ),
+    },
+    Setting {
+        key: UNLOCK,
+        label: "Cho agent mở khoá điện thoại Android bằng PIN",
+        description: "Bấm Set up… để nhập PIN của từng điện thoại vào cửa sổ của plugin; PIN nằm trong Keychain của Mac. Agent chỉ ra lệnh key UNLOCK, không thấy PIN. Mỗi PIN chỉ được thử một lần: sai thì dừng chờ anh nhập lại. Tắt công tắc thì quên hết PIN.",
+        default: false,
+        warning: Some(
+            "Agent nào dùng plugin trên máy này cũng mở khoá được điện thoại rồi thấy và thao tác mọi thứ trong đó. Chỉ bật cho điện thoại dùng để test. Máy khác mượn điện thoại qua tailnet thì không được mở khoá.",
         ),
     },
 ];
