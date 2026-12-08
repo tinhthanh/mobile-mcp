@@ -17,13 +17,12 @@
 use std::ffi::{c_char, c_void};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
 
 use serde_json::json;
 
 use crate::actionable;
 use crate::adb::Device;
-use crate::util::{Error, Result, log, run, sleep_ms};
+use crate::util::{Error, Result, log, sleep_ms};
 
 const SERVICE: &str = "vn.berthmobile.unlock";
 
@@ -171,6 +170,7 @@ fn marked() -> Vec<String> {
         .map(|d| {
             d.flatten()
                 .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| !n.starts_with('.'))
                 .collect()
         })
         .unwrap_or_default()
@@ -192,41 +192,60 @@ pub fn missing(serials: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Switch off: forget every PIN (through the helper, whose items they are).
-pub fn reconcile() {
+/// Brings the switch and the PINs in line. Off: forget every PIN (through
+/// the helper, whose items they are). On, when `ask` (Shipyard listing the
+/// settings or the status, which it does right after a switch moves): open
+/// the PIN window when the switch was just turned on, or a phone without a
+/// PIN shows up that the window hasn't asked about yet.
+pub fn reconcile(ask: bool) {
     if std::env::var_os(crate::share::SHARED_ENV).is_some()
         || std::env::var_os("BERTH_PLUGIN_SETTINGS").is_none()
-        || enabled()
     {
         return;
     }
-    for serial in marked() {
-        match crate::helper::call_quiet(&json!({"op": "pin-forget", "serial": serial})) {
-            Ok(_) => log(&format!("unlock: switched off, forgot the PIN of {serial}")),
-            Err(e) => log(&format!("unlock: couldn't forget the PIN of {serial}: {e}")),
+    let on_marker = marker_dir().join(".on");
+    if !enabled() {
+        let _ = std::fs::remove_file(&on_marker);
+        for serial in marked() {
+            match crate::helper::call_quiet(&json!({"op": "pin-forget", "serial": serial})) {
+                Ok(_) => log(&format!("unlock: switched off, forgot the PIN of {serial}")),
+                Err(e) => log(&format!("unlock: couldn't forget the PIN of {serial}: {e}")),
+            }
+        }
+        if let Ok(d) = std::fs::read_dir(marker_dir()) {
+            for e in d.flatten() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        return;
+    }
+    if !ask || !crate::helper::available() {
+        return;
+    }
+    let _ = crate::paths::ensure_private(&marker_dir());
+    let just_on = !on_marker.exists();
+    let _ = std::fs::write(&on_marker, b"");
+    let phones = crate::adb::ready_devices().unwrap_or_default();
+    let new: Vec<String> = missing(&phones)
+        .into_iter()
+        .filter(|s| !marker_dir().join(format!(".asked-{s}")).exists())
+        .collect();
+    if just_on || !new.is_empty() {
+        for s in &new {
+            let _ = std::fs::write(marker_dir().join(format!(".asked-{s}")), b"");
+        }
+        if let Err(e) = open_window() {
+            log(&format!("unlock: PIN window: {e}"));
         }
     }
 }
 
-/// `setup`: asks the person for the PIN of each phone that has none.
-pub fn ask_missing(serials: &[String]) -> bool {
-    let mut ok = true;
-    for serial in missing(serials) {
-        let model = Device::new(&serial).name();
-        match crate::helper::call_quiet(&json!({"op": "pin-ask", "serial": serial, "model": model}))
-        {
-            Ok(v) if v["saved"] == true => log(&format!("setup: {serial}: PIN saved")),
-            Ok(_) => {
-                log(&format!("setup: {serial}: no PIN entered"));
-                ok = false;
-            }
-            Err(e) => {
-                log(&format!("setup: {serial}: PIN: {e}"));
-                ok = false;
-            }
-        }
+/// Shows the PIN window (Set up…, or the switch just turned on).
+pub fn open_window() -> Result<()> {
+    if !crate::helper::available() {
+        actionable!("this plugin build ships no helper app, which keeps the PIN");
     }
-    ok
+    crate::helper::call_quiet(&json!({"op": "pin-window", "serial": "-"})).map(drop)
 }
 
 /// `key UNLOCK` from a tool call.
@@ -244,10 +263,10 @@ pub fn unlock(serial: &str) -> Result<()> {
     match state(serial).as_deref() {
         Some("set") => {}
         Some(_) => actionable!(
-            "The last unlock with the saved PIN didn't work, so it won't be tried again: ask the person to unlock the phone, and to enter the PIN again with Set up… in Shipyard → Settings → Plugins → Mobile"
+            "The last unlock with the saved PIN didn't work, so it won't be tried again: ask the person to unlock the phone and to enter the PIN again (Set up… for the mobile plugin in Shipyard)"
         ),
         None => actionable!(
-            "No PIN saved for this phone: ask the person to click Set up… for the mobile plugin in Shipyard and enter it, or to unlock the phone"
+            "No PIN saved for this phone: ask the person to unlock it, or to save its PIN (Set up… for the mobile plugin in Shipyard)"
         ),
     }
     if !Device::new(serial).locked() {
@@ -259,40 +278,37 @@ pub fn unlock(serial: &str) -> Result<()> {
     crate::helper::call_quiet(&json!({"op": "unlock", "serial": serial})).map(drop)
 }
 
-/// The helper's side of a request ("pin-ask", "pin-forget", "unlock").
+/// The helper's side of a request ("pin-window", "pin-forget", "unlock").
 pub fn handle(req: &serde_json::Value) -> Result<serde_json::Value> {
     let serial = req["serial"].as_str().unwrap_or("");
-    safe_serial(serial)?;
     match req["op"].as_str().unwrap_or("") {
-        "pin-ask" => {
-            let model = req["model"].as_str().unwrap_or("");
-            let Some(pin) = dialog(serial, model) else {
-                return Ok(json!({"saved": false}));
-            };
-            keychain_set(serial, &pin)?;
-            mark(serial, Some("set"));
-            log(&format!("unlock: PIN saved for {serial}"));
-            Ok(json!({"saved": true}))
+        "pin-window" => {
+            window();
+            Ok(json!({"shown": true}))
         }
         "pin-forget" => {
+            safe_serial(serial)?;
             keychain_delete(serial);
             mark(serial, None);
+            let _ = std::fs::remove_file(marker_dir().join(format!(".asked-{serial}")));
             Ok(json!({}))
         }
-        "unlock" => helper_unlock(serial).map(|_| json!({"unlocked": true})),
+        "unlock" => {
+            safe_serial(serial)?;
+            helper_unlock(serial).map(|_| json!({"unlocked": true}))
+        }
         _ => Err(Error::other("bad request")),
     }
 }
 
-fn helper_unlock(serial: &str) -> Result<()> {
+/// Whether the PIN went in (false: the phone opened without it).
+fn helper_unlock(serial: &str) -> Result<bool> {
     if state(serial).as_deref() != Some("set") {
         actionable!("No usable PIN saved for this phone: ask the person");
     }
     let Some(pin) = keychain_get(serial) else {
         mark(serial, None);
-        actionable!(
-            "The saved PIN is gone from the keychain: ask the person to enter it again with Set up…"
-        );
+        actionable!("The saved PIN is gone from the keychain: ask the person to save it again");
     };
     let dev = Device::new(serial);
     // wake it, bring up the PIN pad (dismiss-keyguard, else a swipe up)
@@ -302,7 +318,7 @@ fn helper_unlock(serial: &str) -> Result<()> {
     sleep_ms(700);
     if !dev.locked() {
         log(&format!("unlock: {serial} unlocked without the PIN"));
-        return Ok(());
+        return Ok(false);
     }
     if let Ok((w, h)) = dev.screen_size() {
         let _ = dev.shell(&[
@@ -322,7 +338,7 @@ fn helper_unlock(serial: &str) -> Result<()> {
         sleep_ms(400);
         if !dev.locked() {
             log(&format!("unlock: {serial} unlocked with its PIN"));
-            return Ok(());
+            return Ok(true);
         }
     }
     mark(serial, Some("failed"));
@@ -330,25 +346,133 @@ fn helper_unlock(serial: &str) -> Result<()> {
         "unlock: {serial} still locked after one try with the PIN; not trying again until it is entered again"
     ));
     actionable!(
-        "The phone is still locked after one try with the saved PIN, so it won't be tried again: ask the person to unlock it (and to check the PIN with Set up… in Shipyard → Settings → Plugins → Mobile)"
+        "The phone is still locked after one try with the saved PIN, so it won't be tried again: ask the person to unlock it and to save the PIN again (Set up… for the mobile plugin in Shipyard)"
     )
 }
 
-/// A PIN the person types into a dialog with hidden input, or None.
-fn dialog(serial: &str, model: &str) -> Option<String> {
-    let text = format!(
-        "Nhập mã PIN mở khoá của điện thoại {model} ({serial}).\n\nPIN được lưu trong Keychain của Mac này. Agent chỉ ra lệnh mở khoá (key UNLOCK) chứ không thấy PIN; plugin thử PIN một lần, sai thì dừng chờ anh nhập lại."
-    );
-    let script = format!(
-        "display dialog \"{}\" default answer \"\" with hidden answer with title \"Berth Mobile\" buttons {{\"Huỷ\", \"Lưu\"}} default button \"Lưu\" cancel button \"Huỷ\" with icon note\ntext returned of result",
-        text.replace('\\', "\\\\").replace('"', "\\\"")
-    );
-    let mut cmd = Command::new("/usr/bin/osascript");
-    cmd.arg("-e").arg(script);
-    let out = run(cmd, Duration::from_secs(300), true).ok()?;
-    let pin = String::from_utf8(out).ok()?;
-    let pin = pin.trim_end_matches('\n');
-    valid(pin).then(|| pin.to_string())
+/// The PIN window inside the helper app (native/pin.swift).
+pub const WINDOW: &str = "berth-pin";
+pub const WINDOW_SWIFT: &str = include_str!("../../native/pin.swift");
+
+static WINDOW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The Android phones on the cable, as the window lists them.
+fn phones(names: &mut std::collections::HashMap<String, String>) -> serde_json::Value {
+    let list: Vec<serde_json::Value> = crate::adb::ready_devices()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| safe_serial(s).is_ok())
+        .map(|s| {
+            let dev = Device::new(&s);
+            let model = names.entry(s.clone()).or_insert_with(|| dev.name()).clone();
+            json!({
+                "serial": s,
+                "model": model,
+                "state": state(&s).unwrap_or_else(|| "none".into()),
+                "locked": dev.locked(),
+            })
+        })
+        .collect();
+    json!(list)
+}
+
+/// Opens the window (one at a time) and serves it from a thread of the helper.
+fn window() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::sync::atomic::Ordering;
+    if WINDOW_OPEN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join(WINDOW)))
+        .filter(|p| p.is_file());
+    let Some(program) = program else {
+        log("unlock: this helper has no PIN window");
+        WINDOW_OPEN.store(false, Ordering::SeqCst);
+        return;
+    };
+    let child = Command::new(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            log(&format!("unlock: PIN window: {e}"));
+            WINDOW_OPEN.store(false, Ordering::SeqCst);
+            return;
+        }
+    };
+    log("unlock: showing the PIN window");
+    std::thread::spawn(move || {
+        let mut to = child.stdin.take().expect("piped");
+        let from = BufReader::new(child.stdout.take().expect("piped"));
+        let mut names = std::collections::HashMap::new();
+        let mut say = |v: serde_json::Value| {
+            let _ = writeln!(to, "{v}");
+        };
+        say(json!({"phones": phones(&mut names)}));
+        for line in from.lines() {
+            let Ok(line) = line else { break };
+            let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let serial = req["serial"].as_str().unwrap_or("").to_string();
+            let message = match req["op"].as_str().unwrap_or("") {
+                "save" if safe_serial(&serial).is_ok() => {
+                    let pin = req["pin"].as_str().unwrap_or("");
+                    if !valid(pin) {
+                        Some(
+                            json!({"serial": serial, "ok": false, "text": "PIN cần 4–16 chữ số hoặc chữ cái, không dấu cách."}),
+                        )
+                    } else {
+                        match keychain_set(&serial, pin) {
+                            Ok(()) => {
+                                mark(&serial, Some("set"));
+                                log(&format!("unlock: PIN saved for {serial}"));
+                                Some(
+                                    json!({"serial": serial, "ok": true, "text": "Đã lưu PIN. Bấm \"Thử mở khoá\" để kiểm tra (khoá màn hình rồi mở lại)."}),
+                                )
+                            }
+                            Err(e) => {
+                                Some(json!({"serial": serial, "ok": false, "text": e.message}))
+                            }
+                        }
+                    }
+                }
+                "test" if safe_serial(&serial).is_ok() => {
+                    let dev = Device::new(&serial);
+                    if !dev.locked() {
+                        let _ = dev.shell(&["input", "keyevent", "KEYCODE_SLEEP"]);
+                        sleep_ms(1500);
+                    }
+                    Some(match helper_unlock(&serial) {
+                        Ok(true) => {
+                            json!({"serial": serial, "ok": true, "text": "Mở khoá bằng PIN thành công."})
+                        }
+                        Ok(false) => {
+                            json!({"serial": serial, "ok": true, "text": "Điện thoại mở mà không cần PIN (chưa kịp khoá), nên chưa kiểm được PIN. Đợi màn hình tắt hẳn rồi thử lại."})
+                        }
+                        Err(_) => {
+                            json!({"serial": serial, "ok": false, "text": "Vẫn khoá sau một lần thử PIN: kiểm tra PIN, lưu lại rồi thử lại."})
+                        }
+                    })
+                }
+                _ => None,
+            };
+            let mut update = json!({"phones": phones(&mut names)});
+            if let Some(m) = message {
+                update["message"] = m;
+            }
+            say(update);
+        }
+        let _ = child.wait();
+        WINDOW_OPEN.store(false, Ordering::SeqCst);
+        log("unlock: PIN window closed");
+    });
 }
 
 /// What `input text` can type as is: 4 to 16 letters or digits.

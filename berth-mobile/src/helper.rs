@@ -34,6 +34,8 @@ const IDLE_SECS: u64 = 15 * 60;
 const BUNDLED_SHA256: Option<&str> = option_env!("BERTH_MOBILE_MIRROR_SHA256");
 
 static IN_HELPER: AtomicBool = AtomicBool::new(false);
+/// A request is being handled (a PIN dialog may be open for minutes).
+static BUSY: AtomicBool = AtomicBool::new(false);
 /// The helper's socket, removed when it quits.
 static SOCK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -235,11 +237,12 @@ pub fn serve(sock: &Path, quiet: bool) -> ! {
             continue;
         }
         let mut quit = false;
+        BUSY.store(true, Ordering::SeqCst);
         let answer = match serde_json::from_str::<Value>(line.trim()) {
             Ok(req)
                 if matches!(
                     req["op"].as_str(),
-                    Some("pin-ask" | "pin-forget" | "unlock")
+                    Some("pin-window" | "pin-forget" | "unlock")
                 ) =>
             {
                 match crate::pin::handle(&req) {
@@ -265,6 +268,7 @@ pub fn serve(sock: &Path, quiet: bool) -> ! {
             Err(_) => json!({"error": "bad request"}),
         };
         let _ = w.write_all(format!("{answer}\n").as_bytes());
+        BUSY.store(false, Ordering::SeqCst);
         LAST.store(unix_secs(), Ordering::Relaxed);
         if quit {
             let _ = std::fs::remove_file(sock);
@@ -292,6 +296,11 @@ pub fn permissions_problem() -> Option<&'static str> {
     (s.trim() != "1 1").then_some(
         "Chế độ iPhone Mirroring cần quyền Accessibility và Screen Recording cho app \u{201c}Berth Mobile Mirroring\u{201d}: bấm Set up… rồi làm theo cửa sổ hiện ra",
     )
+}
+
+/// Whether the helper last found both permissions granted (no window then).
+pub fn permissions_ok() -> bool {
+    std::fs::read_to_string(permissions_file()).is_ok_and(|s| s.trim() == "1 1")
 }
 
 /// For `setup`: has the helper show its permission window.
@@ -340,12 +349,18 @@ fn permissions_window(force: bool) {
         Ok(mut child) => {
             let _ = std::fs::write(&pid_file, child.id().to_string());
             log("iPhone Mirroring helper: showing the permission window");
-            // both granted (it exits 0): this process still can't see the
-            // Screen Recording grant, so quit and let the next call start anew
+            // both granted (it exits 0): a grant made just now isn't visible
+            // to this process (Screen Recording), so quit and let the next
+            // call start anew; not while a request (a PIN dialog) is open
             std::thread::spawn(move || {
-                if child.wait().is_ok_and(|s| s.success()) {
+                if child.wait().is_ok_and(|s| s.success())
+                    && crate::mirroring::permission_problem().is_some()
+                {
                     if let Some(sock) = SOCK.get() {
                         let _ = std::fs::remove_file(sock);
+                    }
+                    while BUSY.load(Ordering::SeqCst) {
+                        sleep_ms(200);
                     }
                     log(
                         "iPhone Mirroring helper: permissions granted, restarting on the next call",
@@ -372,26 +387,31 @@ pub fn make(binary: &Path, out: &Path) -> Result<()> {
     let macos = app.join("Contents/MacOS");
     std::fs::create_dir_all(&macos)?;
     std::fs::copy(binary, macos.join("berth-mobile"))?;
-    // the permission window, for both kinds of Mac
-    let src = work.join("permissions.swift");
-    std::fs::write(&src, PERMISSIONS_SWIFT)?;
-    let mut slices = Vec::new();
-    for arch in ["arm64", "x86_64"] {
-        let out = work.join(format!("permissions-{arch}"));
-        let mut c = Command::new("/usr/bin/xcrun");
-        c.args(["swiftc", "-O", "-target", &format!("{arch}-apple-macos13")])
-            .arg(&src)
-            .arg("-o")
-            .arg(&out);
-        run(c, Duration::from_secs(300), false)?;
-        slices.push(out);
+    // the permission and PIN windows, for both kinds of Mac
+    for (name, swift) in [
+        (PERMISSIONS, PERMISSIONS_SWIFT),
+        (crate::pin::WINDOW, crate::pin::WINDOW_SWIFT),
+    ] {
+        let src = work.join(format!("{name}.swift"));
+        std::fs::write(&src, swift)?;
+        let mut slices = Vec::new();
+        for arch in ["arm64", "x86_64"] {
+            let out = work.join(format!("{name}-{arch}"));
+            let mut c = Command::new("/usr/bin/xcrun");
+            c.args(["swiftc", "-O", "-target", &format!("{arch}-apple-macos13")])
+                .arg(&src)
+                .arg("-o")
+                .arg(&out);
+            run(c, Duration::from_secs(300), false)?;
+            slices.push(out);
+        }
+        let mut lipo = Command::new("/usr/bin/lipo");
+        lipo.arg("-create")
+            .args(&slices)
+            .arg("-output")
+            .arg(macos.join(name));
+        run(lipo, Duration::from_secs(60), false)?;
     }
-    let mut lipo = Command::new("/usr/bin/lipo");
-    lipo.arg("-create")
-        .args(&slices)
-        .arg("-output")
-        .arg(macos.join(PERMISSIONS));
-    run(lipo, Duration::from_secs(60), false)?;
     std::fs::write(
         app.join("Contents/Info.plist"),
         format!(

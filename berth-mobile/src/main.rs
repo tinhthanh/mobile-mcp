@@ -46,7 +46,7 @@ fn main() {
             Some(other) => share::relay(&other),
             None => {
                 share::reconcile();
-                pin::reconcile();
+                pin::reconcile(false);
                 serve()
             }
         },
@@ -55,7 +55,7 @@ fn main() {
         "status" => println!("{}", status()),
         "settings" => {
             share::reconcile();
-            pin::reconcile();
+            pin::reconcile(true);
             println!("{}", settings::list_full_json())
         }
         "sign-wda" => {
@@ -135,7 +135,7 @@ fn serve() {
 
 fn status() -> Value {
     share::reconcile();
-    pin::reconcile();
+    pin::reconcile(true);
     // the phones are on another box
     if let Some(other) = share::using() {
         let problem: Vec<String> = share::check(&other).into_iter().collect();
@@ -265,7 +265,7 @@ fn setup() -> i32 {
         unsafe { std::env::set_var("LOG_FILE", &log_path) };
     }
     share::reconcile();
-    pin::reconcile();
+    pin::reconcile(false);
     // the phones are on another box: its own setup prepares them
     if let Some(other) = share::using() {
         return match share::check(&other) {
@@ -343,7 +343,7 @@ fn setup() -> i32 {
         }
     }
     // iPhone Mirroring: walk the person through the helper's permissions
-    if mirroring::enabled() && mirroring::needs_helper() {
+    if mirroring::enabled() && mirroring::needs_helper() && !helper::permissions_ok() {
         match helper::open_permissions_window() {
             Ok(()) => util::log("setup: iPhone Mirroring: permission window shown"),
             Err(e) => {
@@ -357,8 +357,11 @@ fn setup() -> i32 {
         if !helper::available() {
             util::log("setup: unlock: this plugin build ships no helper app to keep the PIN");
             failed = true;
-        } else if !pin::ask_missing(&adb::ready_devices().unwrap_or_default()) {
+        } else if let Err(e) = pin::open_window() {
+            util::log(&format!("setup: unlock: {e}"));
             failed = true;
+        } else {
+            util::log("setup: unlock: PIN window shown");
         }
     }
     if failed { 1 } else { 0 }
