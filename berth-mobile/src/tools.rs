@@ -719,8 +719,14 @@ impl State {
             // no bundle ids through the mirror: the app's name, through Spotlight
             return if action == "launch" {
                 crate::mirroring::launch(pkg)?;
+                // ⌘3 sometimes doesn't reach the mirror: no results, try once more
+                let mut screen = self.capture_screen(id, false)?;
+                if !crate::screen::spotlight_open(&screen, pkg) {
+                    log("iPhone Mirroring: Spotlight didn't open, trying again");
+                    crate::mirroring::launch(pkg)?;
+                    screen = self.capture_screen(id, false)?;
+                }
                 // Spotlight's top hit is the app: open it, as a launch would
-                let screen = self.capture_screen(id, false)?;
                 if let Some((x, y)) = crate::screen::top_hit(&screen, pkg) {
                     self.do_tap(id, x, y, "tap")?;
                 }

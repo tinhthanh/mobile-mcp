@@ -397,10 +397,27 @@ pub fn top_hit(screen: &str, name: &str) -> Option<(i64, i64)> {
         .find(|r| r.0.contains("ket qua phu hop nhat") || r.0.contains("top hit"))?;
     let wanted = fold(name);
     rows.iter()
+        // OCR reads bits of an icon as text ("= 9,"): words only
+        .filter(|r| r.0.chars().any(char::is_alphabetic))
         .filter(|r| r.2 > head.2 && r.2 < head.2 + 150)
         .min_by_key(|r| r.2)
         .filter(|r| r.0 == wanted)
         .map(|r| (r.1, r.2))
+}
+
+/// Whether Spotlight shows results for `name` (its heading, or the name
+/// typed in the search field), read through iPhone Mirroring.
+pub fn spotlight_open(screen: &str, name: &str) -> bool {
+    let wanted = fold(name);
+    screen.lines().skip(1).any(|l| {
+        let text = l.rsplit_once('|').map_or(l, |(t, _)| t);
+        let label = fold(text.trim_start_matches(['*', '#', '~', ' ']));
+        label.contains("ket qua phu hop nhat")
+            || label.contains("top hit")
+            || label.contains("goi y")
+            || label.contains("suggestions")
+            || (!wanted.is_empty() && label.contains(&wanted) && label.len() > wanted.len())
+    })
 }
 
 /// The labels of a screen, for telling whether it stopped changing: OCR
@@ -464,6 +481,22 @@ mod tests {
             top_hit("app=x\n*Cài đặt|56,171", "Cài đặt"),
             None,
             "no heading"
+        );
+        let clock = "app=x\n*Kết quả phù hợp nhất|69,91\n*= 9,|39,137\n*Đồng hồ|55,170";
+        assert_eq!(
+            top_hit(clock, "Đồng hồ"),
+            Some((55, 170)),
+            "icon noise above"
+        );
+    }
+
+    #[test]
+    fn spotlight_seen_or_not() {
+        let spot = "app=x\n*Kết quả phù hợp nhất|69,91\n*Đồng hồ|55,170";
+        assert!(spotlight_open(spot, "Đồng hồ"));
+        assert!(
+            !spotlight_open(HOME, "Cài đặt"),
+            "the home screen has the app's name only"
         );
     }
 
