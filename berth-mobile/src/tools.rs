@@ -722,13 +722,30 @@ impl State {
                 // ⌘3 sometimes doesn't reach the mirror: no results, try once more
                 let mut screen = self.capture_screen(id, false)?;
                 if !crate::screen::spotlight_open(&screen, pkg) {
-                    log("iPhone Mirroring: Spotlight didn't open, trying again");
+                    log(&format!(
+                        "iPhone Mirroring: no Spotlight results, trying again ({})",
+                        screen
+                            .lines()
+                            .skip(1)
+                            .take(8)
+                            .collect::<Vec<_>>()
+                            .join(" / ")
+                    ));
                     crate::mirroring::launch(pkg)?;
                     screen = self.capture_screen(id, false)?;
                 }
                 // Spotlight's top hit is the app: open it, as a launch would
                 if let Some((x, y)) = crate::screen::top_hit(&screen, pkg) {
                     self.do_tap(id, x, y, "tap")?;
+                    // the app draws a blank frame first: wait for its content
+                    let deadline = Instant::now() + Duration::from_secs(4);
+                    while Instant::now() < deadline {
+                        sleep_ms(500);
+                        let s = self.capture_screen(id, false)?;
+                        if crate::screen::labels(&s).len() >= 2 {
+                            break;
+                        }
+                    }
                 }
                 Ok(())
             } else {

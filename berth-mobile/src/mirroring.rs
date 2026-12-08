@@ -808,8 +808,20 @@ fn local_press_button(button: &str) -> Result<()> {
 fn local_launch(name: &str) -> Result<()> {
     usable()?;
     activate();
-    with_pointer(|src| post_key(src, 20, FLAG_COMMAND));
-    sleep_ms(700);
+    // ⌘3 right after leaving an app can be lost: check Spotlight came up
+    for attempt in 0..3 {
+        with_pointer(|src| post_key(src, 20, FLAG_COMMAND));
+        sleep_ms(900);
+        if screen_lines().is_ok_and(|l| crate::screen::spotlight_up(&l)) {
+            break;
+        }
+        if attempt == 2 {
+            return Err(Error::actionable(
+                "iPhone Mirroring didn't open Spotlight: press HOME and try again, or open the app from the Home Screen",
+            ));
+        }
+        sleep_ms(300);
+    }
     // Spotlight can come back holding the last query: select it, delete it
     with_pointer(|src| {
         post_key(src, 0, FLAG_COMMAND);
