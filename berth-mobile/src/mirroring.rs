@@ -53,6 +53,7 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
     fn CFNumberGetValue(number: Ref, the_type: isize, value: *mut c_void) -> bool;
     fn CFRelease(cf: Ref);
+    fn CFStringCreateWithCString(alloc: Ref, s: *const std::ffi::c_char, encoding: u32) -> Ref;
     static kCFBooleanTrue: Ref;
     static kCFTypeDictionaryKeyCallBacks: c_void;
     static kCFTypeDictionaryValueCallBacks: c_void;
@@ -74,6 +75,7 @@ unsafe extern "C" {
     static kCGWindowLayer: Ref;
     static kCGWindowIsOnscreen: Ref;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> Ref;
+    fn CGSessionCopyCurrentDictionary() -> Ref;
     fn CGRectMakeWithDictionaryRepresentation(dict: Ref, rect: *mut CGRect) -> bool;
     fn CGEventSourceCreate(state: i32) -> MutRef;
     fn CGEventCreate(source: MutRef) -> MutRef;
@@ -216,7 +218,33 @@ fn window() -> Option<Window> {
 }
 
 /// What stops this process from driving iPhone Mirroring, or None.
+/// Whether the Mac's screen is locked: macOS then lets nobody capture the
+/// iPhone Mirroring window (or click in it).
+pub fn mac_locked() -> bool {
+    unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return false;
+        }
+        let key = CFStringCreateWithCString(
+            std::ptr::null(),
+            c"CGSSessionScreenIsLocked".as_ptr(),
+            0x0800_0100, // kCFStringEncodingUTF8
+        );
+        let v = CFDictionaryGetValue(session, key);
+        let locked = !v.is_null() && v == kCFBooleanTrue;
+        CFRelease(key);
+        CFRelease(session);
+        locked
+    }
+}
+
+const MAC_LOCKED: &str = "the Mac's screen is locked, and iPhone Mirroring only works while it is unlocked: ask the person to unlock the Mac";
+
 fn local_problem() -> Option<String> {
+    if mac_locked() {
+        return Some(MAC_LOCKED.into());
+    }
     if let Some(p) = problem_without_window() {
         return Some(p);
     }
@@ -335,6 +363,9 @@ fn activate() {
 
 /// The window as PNG and how many pixels make a point.
 fn local_screenshot() -> Result<(Vec<u8>, f64)> {
+    if mac_locked() {
+        return Err(Error::actionable(MAC_LOCKED));
+    }
     let w = usable()?;
     let file = std::env::temp_dir().join(format!("berth-mobile-mirror-{}.png", std::process::id()));
     // the window can be mid-redraw right after an action: try again
@@ -777,8 +808,20 @@ fn local_press_button(button: &str) -> Result<()> {
 fn local_launch(name: &str) -> Result<()> {
     usable()?;
     activate();
-    with_pointer(|src| post_key(src, 20, FLAG_COMMAND));
-    sleep_ms(700);
+    // ⌘3 right after leaving an app can be lost: check Spotlight came up
+    for attempt in 0..3 {
+        with_pointer(|src| post_key(src, 20, FLAG_COMMAND));
+        sleep_ms(900);
+        if screen_lines().is_ok_and(|l| crate::screen::spotlight_up(&l)) {
+            break;
+        }
+        if attempt == 2 {
+            return Err(Error::actionable(
+                "iPhone Mirroring didn't open Spotlight: press HOME and try again, or open the app from the Home Screen",
+            ));
+        }
+        sleep_ms(300);
+    }
     // Spotlight can come back holding the last query: select it, delete it
     with_pointer(|src| {
         post_key(src, 0, FLAG_COMMAND);

@@ -396,11 +396,45 @@ pub fn top_hit(screen: &str, name: &str) -> Option<(i64, i64)> {
         .iter()
         .find(|r| r.0.contains("ket qua phu hop nhat") || r.0.contains("top hit"))?;
     let wanted = fold(name);
+    // the top hit is the icon and its name right under the heading; OCR
+    // reads bits of the icon as text ("= 9,", "simlır"), so look for the
+    // name itself there rather than take the first line
     rows.iter()
-        .filter(|r| r.2 > head.2 && r.2 < head.2 + 150)
-        .min_by_key(|r| r.2)
+        .filter(|r| r.2 > head.2 && r.2 < head.2 + 110)
         .filter(|r| r.0 == wanted)
+        .min_by_key(|r| r.2)
         .map(|r| (r.1, r.2))
+}
+
+/// Whether Spotlight is up, empty or not (Siri suggestions, recent
+/// searches, results), read through iPhone Mirroring.
+pub fn spotlight_up(lines: &[String]) -> bool {
+    lines.iter().any(|l| {
+        let label = fold(l.rsplit_once('|').map_or(l.as_str(), |(t, _)| t));
+        [
+            "goi y cua siri",
+            "siri suggestions",
+            "tim kiem gan day",
+            "recent searches",
+            "ket qua phu hop nhat",
+            "top hit",
+        ]
+        .iter()
+        .any(|k| label.contains(k))
+    })
+}
+
+/// Whether Spotlight shows results for `name` (its heading, or the name
+/// typed in the search field), read through iPhone Mirroring.
+pub fn spotlight_open(screen: &str, name: &str) -> bool {
+    let wanted = fold(name);
+    screen.lines().skip(1).any(|l| {
+        let text = l.rsplit_once('|').map_or(l, |(t, _)| t);
+        let label = fold(text.trim_start_matches(['*', '#', '~', ' ']));
+        label.contains("ket qua phu hop nhat")
+            || label.contains("top hit")
+            || (!wanted.is_empty() && label.contains(&wanted) && label.len() > wanted.len())
+    })
 }
 
 /// The labels of a screen, for telling whether it stopped changing: OCR
@@ -464,6 +498,39 @@ mod tests {
             top_hit("app=x\n*Cài đặt|56,171", "Cài đặt"),
             None,
             "no heading"
+        );
+        let clock = "app=x\n*Kết quả phù hợp nhất|69,91\n*simlır|50,155\n*Đồng hồ|55,170\n*Gợi ý|31,210\n*Đồng hồ|70,242";
+        assert_eq!(
+            top_hit(clock, "Đồng hồ"),
+            Some((55, 170)),
+            "icon noise above"
+        );
+    }
+
+    #[test]
+    fn spotlight_up_or_not() {
+        let home: Vec<String> = HOME.lines().skip(1).map(String::from).collect();
+        assert!(!spotlight_up(&home));
+        let siri = vec![
+            "*Gợi ý của Siri|50,91".to_string(),
+            "*Cài đặt|238,171".to_string(),
+        ];
+        assert!(spotlight_up(&siri));
+    }
+
+    #[test]
+    fn spotlight_seen_or_not() {
+        let spot = "app=x\n*Kết quả phù hợp nhất|69,91\n*Đồng hồ|55,170";
+        assert!(spotlight_open(spot, "Đồng hồ"));
+        assert!(
+            !spotlight_open(HOME, "Cài đặt"),
+            "the home screen has the app's name only"
+        );
+        let siri =
+            "app=x\n*Gợi ý của Siri|50,91\n*RustDesk|54,171\n*Cài đặt|238,171\n*Tìm kiếm|73,211";
+        assert!(
+            !spotlight_open(siri, "Cài đặt"),
+            "Spotlight open, nothing typed"
         );
     }
 

@@ -92,8 +92,10 @@ Mac's own iPhone Mirroring window:
   passing input on. Ask the person to quit it (⌘Q) and open it again; if
   taps still do nothing while HOME works, ask them to restart the iPhone.
   Don't retry in a loop.
-- "Connection Paused" / "iPhone Mirroring Is Locked" (Mac password): ask the
-  person to resume or unlock it; never type a password.
+- Not connected ("iPhone in Use", "Connection Paused"): actions tap Connect /
+  Resume first by themselves. An error saying the iPhone is in use or that
+  iPhone Mirroring wants the Mac password: ask the person (lock the iPhone /
+  type the password); never type a password.
 - While you act the person shouldn't use the Mac's mouse or keyboard.
 - "not usable: macOS hasn't allowed “Berth Mobile Mirroring” …": a window
   “Cho phép Berth Mobile Mirroring” has opened on the Mac; ask the person to
