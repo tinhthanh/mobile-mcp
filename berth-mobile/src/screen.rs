@@ -353,9 +353,52 @@ pub fn find_line(screen: &str, text: &str) -> Option<Found> {
     })
 }
 
+/// On an iPhone Home Screen read through iPhone Mirroring (OCR), how far
+/// above an app's name its icon sits: tapping the name there does nothing.
+/// The Home Screen is told by its search pill ("Tìm kiếm" / "Search") as the
+/// bottom line, centred under the icon grid; the distance scales with the
+/// window, whose width is twice the pill's x. None on any other screen, and
+/// for a line at `y` that has no icon above it (the pill, the status bar).
+pub fn home_icon_offset(screen: &str, y: i64) -> Option<i64> {
+    let mut points: Vec<(String, i64, i64)> = Vec::new();
+    for line in screen.lines().skip(1) {
+        let Some(bar) = line.rfind('|') else { continue };
+        let point = line[bar + 1..].split(' ').next().unwrap_or("");
+        let mut xy = point.split(',').map(|n| n.parse::<i64>());
+        let (Some(Ok(x)), Some(Ok(y))) = (xy.next(), xy.next()) else {
+            continue;
+        };
+        let mark = line.chars().next().unwrap_or(' ');
+        points.push((normalize(&line[mark.len_utf8().min(bar)..bar]), x, y));
+    }
+    let min_x = points.iter().map(|p| p.1).min()?;
+    let max_x = points.iter().map(|p| p.1).max()?;
+    let bottom = points.iter().max_by_key(|p| p.2)?;
+    let top = points.iter().map(|p| p.2).min()?;
+    let search = ["tìm kiếm", "search"].iter().any(|w| bottom.0.contains(w));
+    let centre = (min_x + max_x) / 2;
+    let dy = (bottom.1 as f64 * 0.19).round() as i64;
+    (search && points.len() >= 6 && (bottom.1 - centre).abs() <= 12)
+        .then_some(dy)
+        .filter(|&dy| y < bottom.2 - dy / 2 && y - dy > top + dy / 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOME: &str = "app=iPhone Mirroring (ocr)\n*10:29|49,60\n*Hồ Chí Minh|68,104\n*FaceTime|49,286\n*Lịch|113,286\n*Camera|243,285\n*Sức khỏe|50,497\n*Cài đặt|179,498\n*Google Maps|243,498\n*Q Tìm kiếm|146,542";
+
+    #[test]
+    fn home_icon_offset_only_on_the_home_screen() {
+        assert_eq!(home_icon_offset(HOME, 498), Some(28));
+        assert_eq!(home_icon_offset(HOME, 542), None, "the search pill");
+        assert_eq!(home_icon_offset(HOME, 60), None, "the status bar");
+        let settings = "app=iPhone Mirroring (ocr)\n*10:29|50,60\n*Cài đặt|60,138\n*Wi-Fi|74,345\n*Bluetooth|83,385\n*Pin|67,499\n*VPN|71,538\n*Galaxy|200,347\n*Bật|245,384\n*Tìm kiếm|86,601";
+        assert_eq!(home_icon_offset(settings, 499), None);
+        let android = "app=com.android.launcher3\n*Phone|100,2000\n*Search|360,2200";
+        assert_eq!(home_icon_offset(android, 2000), None);
+    }
 
     fn node(attrs: &str, inner: &str) -> String {
         format!("<node {attrs}>{inner}</node>")

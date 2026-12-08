@@ -63,9 +63,11 @@ can't reach. It works the Mac's own iPhone Mirroring window:
   message or web suggestion. `list` and `stop` don't exist here.
 - `type` pastes through the shared clipboard (any language), about 2.5 s.
 - Keys: HOME and ENTER only. Swipes move the Mac's pointer for a moment.
-- "unchanged" after a tap that should have changed the screen: tap once
-  more on the icon or button itself (the first touch after iPhone Mirroring
-  connects can be dropped). Still "unchanged": iPhone Mirroring stopped
+- On the Home Screen an app's name doesn't take taps, its icon does:
+  `tap {text:"Cài đặt"}` there taps the icon above the name for you
+  ("(its icon)"); with x,y, tap the icon, not the name.
+- "unchanged" after a tap that should have changed the screen: tap the icon
+  or button itself once more. Still "unchanged": iPhone Mirroring stopped
   passing input on. Ask the person to quit it (⌘Q) and open it again; if
   taps still do nothing while HOME works, ask them to restart the iPhone.
   Don't retry in a loop.

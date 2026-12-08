@@ -511,7 +511,7 @@ impl State {
     fn report(&mut self, id: &str, text: String) -> String {
         if self.last_screen.get(id) == Some(&text) {
             if is_mirror(id) {
-                return "unchanged (if the action should have changed the screen, iPhone Mirroring may have stopped passing input on: ask the person to quit it (⌘Q) and open it again)".into();
+                return "unchanged (if the action should have changed the screen: tap the icon or button itself, not text beside it; still unchanged: iPhone Mirroring may have stopped passing input on, ask the person to quit it (⌘Q) and open it again)".into();
             }
             return "unchanged".into();
         }
@@ -584,16 +584,22 @@ impl State {
                     self.last_screen.insert(id.to_string(), screen.clone());
                     actionable!("No element matches \"{text}\". Current screen:\n{screen}\n");
                 };
+                // iPhone Mirroring's Home Screen: an app's name doesn't take
+                // taps, its icon right above does
+                let lift = is_mirror(id)
+                    .then(|| crate::screen::home_icon_offset(&screen, f.y))
+                    .flatten();
                 prefix = format!(
-                    "tapped {}{}\n",
+                    "tapped {}{}{}\n",
                     f.line,
+                    if lift.is_some() { " (its icon)" } else { "" },
                     if f.matches > 1 {
                         format!(" (first of {} matches)", f.matches)
                     } else {
                         String::new()
                     }
                 );
-                (f.x, f.y)
+                (f.x, f.y - lift.unwrap_or(0))
             }
         };
         self.do_tap(id, x, y, mode)?;
